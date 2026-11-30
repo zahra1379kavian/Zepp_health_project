@@ -65,7 +65,12 @@ def render(summary, clip_count, path, labels, six, decoder, available_fits=None)
     overall_reps = int(summary.loc['Overall', 'total'])
     coverage = (f'Five participant folds  ·  {clip_count:,} clips  ·  {overall_reps:,} labeled reps'
                 if available_fits is None else f'{available_fits}/{EXPECTED_FITS} exercise-fold fits')
-    figure.text(.043, .841 if six else .895, f'{decoder}  ·  Unseen exercises  ·  {coverage}',
+    subtitle = f'{decoder}  ·  Unseen exercises'
+    if available_fits is None and not six:
+        figure.text(.043, .858, coverage, fontsize=10.5, color=secondary)
+    else:
+        subtitle += f'  ·  {coverage}'
+    figure.text(.043, .841 if six else .895, subtitle,
                 fontsize=11.5, color=secondary)
     bbox = [.041, .16, .918, .605] if six else [.041, .100, .918, .739]
     if available_fits is not None:
