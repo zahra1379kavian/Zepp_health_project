@@ -14,7 +14,7 @@ from ..runner import decoder_config, digest, load_checkpoint, probabilities, pre
 
 
 class WristModel:
-    def __init__(self, fold, device, start_rule=None, refine_end=False, decoder_path=None):
+    def __init__(self, fold, device, start_rule=None, refine_end=False, decoder_path=None, *, disable_gain=False):
         path = fold / "model/best.pt"
         self.model, ckpt = load_checkpoint(path, device, fold / "data")
         if decoder_path is None:
@@ -33,6 +33,7 @@ class WristModel:
         self.device = device
         self.lag = self.model.config.lookahead_samples
         self.motion_cycles = motion_cycles.enabled(ckpt, self.config)
+        self.amplify = self.config.amplify_weak_motion and motion_cycles.is_main_model(ckpt) and not disable_gain
         self.metadata = dict(checkpoint=str(path), checkpoint_sha256=digest(path),
                              acausal=self.model.config.acausal, future_context_ms=self.model.future_samples * DT_MS,
                              decoder_sha256=digest(decoder_path), head=self.head,
@@ -43,6 +44,7 @@ class WristModel:
                              recover_starts_after_gap=(self.head == "complete" and self.config.start_rule == "learned"
                                                        and self.config.recover_starts_after_gap),
                              refine_end=self.config.refine_end,
+                             amplify_weak_motion=self.amplify,
                              recover_fast_reps=self.motion_cycles and self.config.fresh_starts_enabled,
                              fast_rep_cadence_frames=self.config.fast_rep_cadence_frames,
                              model_lookahead_ms=None if self.model.config.acausal else self.lag * DT_MS,
@@ -59,7 +61,7 @@ class WristModel:
         for a, b in zip(cuts[:-1], cuts[1:]):
             valid = np.ones(b - a, bool)
             station, q = probabilities(self.model, sensors[a:b, self.columns], valid,
-                                       self.norm, self.device)
+                                       self.norm, self.device, amplify=self.amplify)
             available = prediction_mask(valid, self.lag)
             traces[a:b][available] = q[available]
             local_ms = np.arange(b - a) * DT_MS

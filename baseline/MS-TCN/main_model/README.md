@@ -2,6 +2,8 @@
 
 This variant uses gravity-aligned wrist inputs, causal motion similarity, and synthetic repetitions in training. It uses the MS-TCN complete-rep head with repetition boundaries derived from phase annotations.
 
+At inference, one pass through the frozen network amplifies weak wrist motion for every exercise. The trailing two seconds of gyroscope data set the gain. Angular-speed RMS at or below 0.125 rad/s gives 4× gain, at or above 0.5 rad/s gives 1×, and intermediate values use 0.5 divided by RMS. The gain scales gyroscope readings and acceleration relative to estimated gravity. Waveform and cadence recovery still use the recorded wrist signals. The same rule runs in streaming prediction and clip replay and resets at sensor gaps. Set `amplify_weak_motion` to `false` in the decoder JSON's `config` object to disable gain.
+
 - [worker.py](worker.py) defines the training recipe and the additional exercise holdouts. The shared implementation is in [mstcn](../mstcn/).
 - [replay.py](replay.py) waits for all 70 exercise-by-participant-fold fits, then scores the held-out clips. [render.py](render.py) writes the full KPI table and figure to `kpis/`.
 - [six_exercise_holdouts/](six_exercise_holdouts/) contains the original six-exercise holdouts, with the fold-1 squat fit in [pilot/](pilot/). The current decoder's positive-overlap KPIs are available as a [CSV](six_exercise_kpis/holdout_kpis.csv) and [figure](six_exercise_kpis/holdout_kpis.png). The overall row pools clips from all available exercise folds.
@@ -26,6 +28,19 @@ that passed the most decoder checks within 400 ms of the labeled end. Ties favor
 the candidate closest to the label.
 
 Run the scripts from the repository root. To regenerate the assignment index, use `python baseline/MS-TCN/main_model/worker.py manifest`.
+
+The matched comparison uses the 60 exercise-fold fits, 875 clips and 33,859 labeled reps in the original figure. To reproduce the original and amplified tables on this fixed cohort, run the following commands with the project Python environment.
+
+```bash
+model_dir=baseline/MS-TCN/main_model
+snapshot="$model_dir/six_exercise_kpis/unamplified/replayed_clips_available.json"
+python "$model_dir/replay.py" --snapshot "$snapshot" --unamplified
+python "$model_dir/render.py" --available --unamplified
+python "$model_dir/replay.py" --snapshot "$snapshot"
+python "$model_dir/render.py" --available
+```
+
+The control replay verifies the archived clip scores and emission delays. Both replays check the clip and decoder signatures. The original table and its clip records are archived in [unamplified/](six_exercise_kpis/unamplified/).
 
 To update the KPI figure and CSV with finished holdout folds, run calibration, replay, and rendering from the repository root. The CSV records the exact participant folds for each exercise. Repeat the commands as more fits finish.
 

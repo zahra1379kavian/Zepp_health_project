@@ -26,7 +26,8 @@ def calibrate(fold, assignments):
         target = item['exercise']
         path = fit_path(item)
         original = read(path / 'decoder.json')
-        model = WristModel(path, 'cpu', decoder_path=path / 'decoder.json')
+        # Preserve the cadence selection used by the original frozen holdouts.
+        model = WristModel(path, 'cpu', decoder_path=path / 'decoder.json', disable_gain=True)
         selection = original['selection_exercise']
         assert selection == item.get('validation_exercise', selection)
         manifest = read(path / 'data/manifest.json')

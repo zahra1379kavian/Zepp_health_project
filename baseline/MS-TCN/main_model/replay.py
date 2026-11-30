@@ -32,7 +32,7 @@ def fit_ready(folder):
             'model/best.pt', 'decoder.json', 'data/manifest.json', 'held_out_report.json', 'test/report.json'))
 
 
-def replay_fold(fold, fits, sessions, reference_signatures, fold_subjects, cadence=False):
+def replay_fold(fold, fits, sessions, reference_signatures, fold_subjects, cadence=False, disable_gain=False):
     torch.set_num_threads(2)
     torch.set_num_interop_threads(1)
     models, eligible_streams, rows = {}, {}, []
@@ -44,7 +44,7 @@ def replay_fold(fold, fits, sessions, reference_signatures, fold_subjects, caden
             assert {people[stream] for stream in assignments} == set(fold_subjects[part]), (fold, part, path)
         eligible_streams[exercise] = {streams[stream] for stream in data['split']['test']}
         decoder_path = path / ('cadence_decoder.json' if cadence else 'decoder.json')
-        model = WristModel(path, 'cpu', decoder_path=decoder_path)
+        model = WristModel(path, 'cpu', decoder_path=decoder_path, disable_gain=disable_gain)
         if cadence:
             assert model.config.fast_rep_cadence_frames is not None and model.metadata['recover_fast_reps']
         assert model.motion_cycles, path
@@ -67,6 +67,7 @@ def replay_fold(fold, fits, sessions, reference_signatures, fold_subjects, caden
                                subsecond_total=sum(r['end'] - r['start'] < utils.FS for r in gt),
                                subsecond_TP=sum(r['end'] - r['start'] < utils.FS for r, _ in matches))
             rows.append(dict(fold=fold, session=session, device=wrist, activity=exercise,
+                             amplify_weak_motion=model.amplify,
                              recover_fast_reps=models[exercise].metadata['recover_fast_reps'],
                              clip_sha256=signature, matched_delay_ms=delays, **metrics))
     print(f'Fold {fold}: {len(sessions)} test sessions, {len(rows)} exercise clips, {sum(r["total"] for r in rows)} labeled reps',
@@ -80,7 +81,13 @@ def main():
     mode.add_argument('--six-exercises', action='store_true', help='Replay the original 30 frozen fits.')
     mode.add_argument('--available', action='store_true',
                       help='Replay finished, cadence-calibrated fits without waiting for all 70.')
+    mode.add_argument('--snapshot', type=Path, help='Replay the exact clips and cadence decoders in a saved clip JSON.')
+    parser.add_argument('--unamplified', action='store_true', help='Reproduce an unamplified snapshot as a control.')
     args = parser.parse_args()
+    if args.unamplified and not args.snapshot:
+        parser.error('--unamplified requires the original --snapshot')
+    snapshot = read(args.snapshot) if args.snapshot else None
+    available = args.available or args.snapshot is not None
     manifest = read(PHASE / 'manifest.json')
     fold_subjects = {int(fold): splits for fold, splits in manifest['fold_subjects'].items()}
     plan, missing = session_plan(RAW, fold_subjects)
@@ -94,7 +101,11 @@ def main():
     exercises = {exercise for _, exercise in fits}
     from baseline.rep_benchmark.protocol import ACTIVITIES
     assert exercises <= set(ACTIVITIES) and len(fits) == 5 * len(exercises)
-    if args.available:
+    if args.snapshot:
+        keys = {(r['fold'], r['activity']) for r in snapshot}
+        fits = {key: fits[key] for key in keys}
+        print(f'Replaying {len(fits)} frozen fits and checking {len(snapshot)} clip signatures.', flush=True)
+    elif args.available:
         finished = {key: path for key, path in fits.items() if fit_ready(path)}
         fits = {key: path for key, path in finished.items() if (path / 'cadence_decoder.json').is_file()}
         print(f'{len(fits)}/{len(holdouts)} finished and calibrated fits ({len(finished)} finished).', flush=True)
@@ -121,7 +132,7 @@ def main():
         futures = [
             pool.submit(replay_fold, fold, {e: path for (i, e), path in fits.items() if i == fold},
                         [item['session'] for item in plan if item['fold'] == fold and item['assignment'] == 'held_out'],
-                        signatures, splits, args.six_exercises or args.available)
+                        signatures, splits, args.six_exercises or available, args.unamplified)
             for fold, splits in fold_subjects.items()
         ]
         for future in as_completed(futures):
@@ -133,14 +144,29 @@ def main():
     assert len(rows) == len(observed)
     assert observed == expected, (len(observed), len(expected), sorted(expected - observed)[:8])
     assert {(row['fold'], row['activity']) for row in rows} == set(fits)
+    if snapshot is not None:
+        fields = ['fold', 'session', 'device', 'activity', 'clip_sha256', 'decoder_sha256', 'total']
+        if args.unamplified:
+            fields += ['TP', 'FN', 'FP', 'FP_rest', 'FP_activity', 'cnt_error', 'matched_delay_ms']
+        def signature(row):
+            return tuple(row[key] for key in fields)
+        if sorted(map(signature, rows)) != sorted(map(signature, snapshot)):
+            raise ValueError('Replay differs from the supplied snapshot on ' + ', '.join(fields))
     for row in rows:
         assert row['total'] == row['TP'] + row['FN']
         assert row['FP'] == row['FP_rest'] + row['FP_activity']
         assert row['cnt_error'] == abs(row['total'] - row['pred'])
         assert len(row['matched_delay_ms']) == row['TP']
-    output = WORK / 'six_exercise_kpis' if args.six_exercises or args.available else WORK
+    output = WORK / 'six_exercise_kpis' if args.six_exercises or available else WORK
+    if args.unamplified:
+        output = output / 'unamplified'
     output.mkdir(exist_ok=True)
-    path = output / ('replayed_clips_available.json' if args.available else 'replayed_clips.json')
+    path = output / ('replayed_clips_available.json' if available else 'replayed_clips.json')
+    if args.snapshot and path.resolve() == args.snapshot.resolve():
+        if not args.unamplified:
+            parser.error('The gain replay needs a separate path from the original snapshot.')
+        print(f'Reproduced all {len(rows)} original clip scores and matched delays.', flush=True)
+        return
     pending = path.with_suffix('.json.pending')
     pending.write_text(json.dumps(rows, default=lambda value: value.item()))
     pending.replace(path)

@@ -20,7 +20,7 @@ from baseline.mstcn.data import load_arrays, prepare, subject_folds
 from baseline.mstcn.decode import decode_sequence
 from baseline.mstcn.demo import synthetic_source
 from baseline.mstcn.model import DenseMSTCN, ModelConfig
-from baseline.mstcn.orientation import gravity_features, rep_values, rotate_window
+from baseline.mstcn.orientation import amplify_weak_motion, gravity_features, rep_values, rotate_window
 from baseline.mstcn.runner import Windows, prediction_mask, probabilities, load_checkpoint
 
 
@@ -88,6 +88,30 @@ class LookaheadTests(unittest.TestCase):
 
 
 class AugmentationTests(unittest.TestCase):
+    def test_adaptive_gain_bounds_streaming_and_gap_reset(self):
+        raw = np.zeros((180, 9), dtype=np.float32)
+        raw[:, 2] = 9.8
+        raw[:, 3] = np.repeat([.1, .25, 1.], 60)
+        raw[:, 6:] = 32.
+        scaled, _ = amplify_weak_motion(raw)
+        # After 50 samples at constant speed, gain is 4, 2 and 1 respectively.
+        np.testing.assert_allclose(scaled[[59, 119, 179], 3], [.4, .5, 1.])
+        np.testing.assert_array_equal(scaled[:, :3], raw[:, :3])
+        np.testing.assert_array_equal(scaled[:, 6:], raw[:, 6:])
+        raw[:, 0] = np.sin(np.arange(len(raw)) * .2)
+        scaled, _ = amplify_weak_motion(raw)
+        for size in (1, 17, 50):
+            state, parts = None, []
+            for start in range(0, len(raw), size):
+                part, state = amplify_weak_motion(raw[start:start+size], state)
+                parts.append(part)
+            np.testing.assert_allclose(np.concatenate(parts), scaled, atol=1e-6)
+        valid = np.ones(len(raw), bool)
+        valid[85:90] = False
+        expected, _ = amplify_weak_motion(raw[90:])
+        replay = rep_values(raw, valid, "gravity", amplify=True)
+        np.testing.assert_array_equal(replay[90:], gravity_features(expected)[0])
+
     def test_gravity_features_are_causal_rotation_invariant_and_reset_at_gaps(self):
         rng = np.random.default_rng(3)
         x = rng.normal(size=(180, 9)).astype(np.float32)

@@ -702,7 +702,8 @@ class ReportingTests(unittest.TestCase):
             manifest = prepare(root / "source", root / "data", alignment)
             calls = []
 
-            def predicted_probabilities(*args):
+            def predicted_probabilities(*args, amplify):
+                self.assertFalse(amplify)
                 offset = 7 if not calls else 0
                 calls.append(offset)
                 p, q = np.zeros((600, len(CLASSES))), np.zeros((600, 2))

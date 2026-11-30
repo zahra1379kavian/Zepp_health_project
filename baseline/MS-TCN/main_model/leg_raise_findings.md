@@ -15,17 +15,15 @@ The pictured row covers 22 sessions, 38 wrist clips and 1,372 labeled reps from 
 
 ## Wrist-only recovery
 
-Use a second pass through the frozen model that increases small accelerometer and gyroscope movements. Preserve the slowly varying gravity component. Estimate gain from the trailing two seconds of wrist angular speed, with a maximum of 4×. Keep the original sensor values for the physical decoder. The branch uses wrist samples alone at inference.
-
-For the exercise-agnostic model, **require evidence of periodic motion before adding an amplified prediction**. At a proposed end, the implementation checks whether the signed accelerometer and gyroscope waveforms repeat across three trailing cycles of comparable amplitude. It merges accepted candidates with the original predictions in emission order. This helps once a rhythm is established. Short or irregular sets can still go uncounted. The experiment requires two neural passes and uses the original confirmation clocks. On-device compute latency was not measured.
+The main decoder uses the **amplify weak motion** row below. A single pass through the frozen model uses adaptive gain up to 4×, estimated from the trailing two seconds of wrist angular speed. Gravity is preserved and the physical decoder uses the recorded sensor values. The same rule applies to every exercise. The remaining rows document earlier experiments. [All 14 exercises with amplification](six_exercise_kpis/holdout_kpis.png)
 
 | Leg-raise replay | Matched / 1,372 | Recall | Extra counts | Extras during benchmark rest | Absolute clip count error |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Original | 405 | 29.5% | 62 | 55 | 66.0% |
 | Halve start and end thresholds | 618 | 45.0% | 216 | 197 | 42.9% |
-| Amplify weak motion | 841 | 61.3% | 146 | 119 | 32.7% |
+| **Amplify weak motion** | **841** | **61.3%** | **146** | **119** | **32.7%** |
 | Amplify and require a similar preceding decoded rep | 414 | 30.2% | 63 | 55 | 65.2% |
-| **Amplify and check periodicity in the raw signal** | **503** | **36.7%** | **72** | **54** | **58.1%** |
+| Amplify and check periodicity in the raw signal | 503 | 36.7% | 72 | 54 | 58.1% |
 
 The periodicity check recovered 101 previously missed labels and lost three original matches under the benchmark's one-to-one matching. The number of clips with zero matches fell from 14 to three. Gain alone gave the largest reduction in leg-raise count error. Its false positives rose substantially in rest and on other exercises.
 
@@ -44,10 +42,6 @@ Measured from the labeled end to emission on the replay clock, median matched de
 - In 3.69 hours of sampled labeled rest across the three folds, the original decoder emitted 298 false counts (80.8/hour), the periodicity check emitted 303 (82.1/hour), and gain alone emitted 422 (114.4/hour). These samples came from 276 one-minute held-out windows. Only covered rest frames contributed to the denominator. The clip KPI separately classifies extras by the label at their midpoint.
 - As a supplemental check after fixing the rule, three previously unused wrist clips from two sessions had 109 leg raises. The original model detected 64, the periodicity check detected 65, and gain alone detected 74, with 0, 0, and 4 extras respectively. These sessions had unresolved workout-log offsets and are outside the official row. They were scored with the release wrist labels.
 
-The periodicity check is the candidate to validate for general wrist-only use. The three reported folds informed its design and still miss 63.3% of leg raises. Freeze the rule before scoring folds 2 and 5, and compare leg-raise count error, other-exercise counts and false counts per rest hour. A training change worth testing is to teach the model low-amplitude cycles explicitly with attenuated training reps and quiet rest negatives. That training change has no measured result here.
-
-If a waist sensor is available, the project also has a paired phase-model experiment in which adding waist motion raised leg-raise recall from 12.9% to 34.9% over five participant folds, with extras increasing from 0.8% to 2.3% of labeled reps. That experiment trained a different model with leg raises present. Testing waist fusion on the current unseen-exercise checkpoint would require a new matched experiment. [Paired wrist and waist experiment](../experiment_runs/wrist_first_gate/all_five_folds/comparison.csv)
-
 ## Reproduce the analysis
 
 Run from the repository root with the project Python environment.
@@ -59,6 +53,6 @@ out=baseline/MS-TCN/main_model/six_exercise_kpis/leg_raise_analysis
 .venv/bin/python -B baseline/MS-TCN/main_model/leg_raise_figure.py "$out"
 ```
 
-After folds 2 and 5 have calibrated checkpoints and original benchmark rows, pass `--folds 2 5` and a separate output folder to the trial. The figure's excerpt is an illustrative recovery from a fold-3 clip with zero original matches. Each bar in the left panel uses the entire motion quartile.
+For an expanded historical comparison, pass the corresponding unamplified clip JSON with `--snapshot`, the desired `--folds`, and a separate output folder. The figure's excerpt is an illustrative recovery from a fold-3 clip with zero original matches. Each bar in the left panel uses the entire motion quartile.
 
 [Trial implementation](leg_raise_trial.py) · [Per-rep diagnostics](six_exercise_kpis/leg_raise_analysis/reps.csv) · [Paired clip trials](six_exercise_kpis/leg_raise_analysis/clip_trials.csv) · [Other-exercise clips](six_exercise_kpis/leg_raise_analysis/other_exercises.csv) · [Sampled rest](six_exercise_kpis/leg_raise_analysis/sampled_rest.csv) · [Supplemental clips](six_exercise_kpis/leg_raise_analysis/supplemental.csv)

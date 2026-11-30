@@ -46,6 +46,7 @@ class DecoderConfig:
     recover_fast_reps: bool = True
     # None reproduces the original reversal + waveform decoder. Zero uses the waveform alone.
     fast_rep_cadence_frames: int | None = None
+    amplify_weak_motion: bool = True
 
     def __post_init__(self):
         if self.fast_rep_cadence_frames is not None and (

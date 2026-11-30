@@ -19,7 +19,7 @@ from baseline.mstcn.constants import DT_MS
 from baseline.mstcn.data import runs
 from baseline.mstcn.decode import confirmed_end_peaks, decode_sequence
 from baseline.mstcn.motion_cycles import _admitted_start, _waveform
-from baseline.mstcn.orientation import RETENTION
+from baseline.mstcn.orientation import amplify_weak_motion
 from baseline.mstcn.runner import probabilities
 from baseline.rep_benchmark.protocol import Prediction, clip_signature, clips, rep, score
 from replay import PHASE, RAW, WORK, fit_path, read
@@ -31,18 +31,7 @@ COUNTS = ('total', 'TP', 'FN', 'FP', 'FP_rest', 'FP_activity', 'cnt_error')
 
 def amplify(raw):
     """Increase small signals by up to 4x using a trailing 2 s gyro RMS."""
-    gravity, _ = lfilter([1 - RETENTION], [1, -RETENTION], raw[:, :3], axis=0,
-                         zi=RETENTION * raw[:1, :3].astype(float))
-    speed_sq = np.square(raw[:, 3:6]).sum(axis=1)
-    prefix = np.r_[0., np.cumsum(speed_sq, dtype=float)]
-    end = np.arange(1, len(raw) + 1)
-    start = np.maximum(0, end - 50)
-    rms = np.sqrt((prefix[end] - prefix[start]) / (end - start))
-    gain = np.clip(.5 / np.maximum(.001, rms), 1, 4)[:, None]
-    scaled = raw.copy()
-    scaled[:, :3] = gravity + gain * (raw[:, :3] - gravity)
-    scaled[:, 3:6] *= gain
-    return scaled
+    return amplify_weak_motion(raw)[0]
 
 
 def repeated_candidates(raw, amplified):
@@ -257,9 +246,11 @@ def main():
                         help='Participant folds for the leg-raise diagnostic (default 1, 3, 4).')
     parser.add_argument('--other-exercises', action='store_true',
                         help='Check all other rows in the saved KPI snapshot.')
+    parser.add_argument('--snapshot', type=Path, default=WORK / 'six_exercise_kpis' / 'unamplified' /
+                        'replayed_clips_available.json', help='Original unamplified clip scores.')
     args = parser.parse_args()
     torch.set_num_threads(1)
-    published = read(WORK / 'six_exercise_kpis' / 'replayed_clips_available.json')
+    published = read(args.snapshot)
     args.output.mkdir(exist_ok=True, parents=True)
     if args.other_exercises:
         assignments = read(WORK / 'assignments.json')

@@ -117,9 +117,14 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--six-exercises', action='store_true', help='Render the original six exercise holdouts.')
     mode.add_argument('--available', action='store_true', help='Render the available cadence results across exercises.')
+    parser.add_argument('--unamplified', action='store_true', help='Render the archived unamplified control.')
     args = parser.parse_args()
+    if args.unamplified and not args.available:
+        parser.error('--unamplified requires --available')
     six = args.six_exercises
     output = WORK / 'six_exercise_kpis' if six or args.available else OUTPUT
+    if args.unamplified:
+        output = output / 'unamplified'
     source = output if six or args.available else WORK
     filename = 'replayed_clips_available.json' if args.available else 'replayed_clips.json'
     clips = pd.DataFrame(json.loads((source / filename).read_text()))
@@ -158,6 +163,11 @@ def main():
         if clips.fast_rep_cadence_frames.isna().any():
             raise ValueError("Missing cadence settings for some clips")
         decoder = 'Waveform + cadence recovery'
+    gain = clips.get('amplify_weak_motion', pd.Series(False, index=clips.index))
+    if gain.nunique(dropna=False) != 1 or gain.isna().any():
+        raise ValueError('Clip amplification settings must agree.')
+    if gain.iloc[0]:
+        decoder += '  ·  Adaptive gain up to 4×'
     render(summary, len(clips), output / 'holdout_kpis.png', labels, six, decoder, available_fits)
     export.to_csv(output / 'holdout_kpis.csv', float_format='%.6f')
     print(export.to_string(float_format=lambda value: f'{value:.2f}'))

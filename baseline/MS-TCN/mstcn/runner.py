@@ -25,7 +25,7 @@ from .metrics import (aggregate_repetitions, classification_metrics, confusion_m
                       grouped_stream_report)
 from .model import DenseMSTCN, ModelConfig, configuration, dense_loss
 from .augmentation import augment
-from .orientation import gravity_features, model_feature_names, rep_values, rotate_window
+from .orientation import amplify_weak_motion, gravity_features, model_feature_names, rep_values, rotate_window
 from . import motion_cycles
 
 
@@ -395,10 +395,11 @@ def load_checkpoint(path, device="cpu", data=None):
 
 
 @torch.no_grad()
-def probabilities(model, x, valid, norm, device="cpu", chunk=512, *, prepared=False, capture_logits=None):
+def probabilities(model, x, valid, norm, device="cpu", chunk=512, *, prepared=False, capture_logits=None,
+                  amplify=False):
     """Score complete valid runs, with cached causal or overlapping offline inference."""
     if not prepared:
-        x = rep_values(x, valid, norm.get("rep_inputs", "original"))
+        x = rep_values(x, valid, norm.get("rep_inputs", "original"), amplify=amplify)
     p = np.zeros((len(x), model.config.classes), np.float32) if model.config.classes else None
     q = np.zeros((len(x), model.config.replay_columns), np.float32)
     mean, std = np.array(norm["mean"], np.float32), np.array(norm["std"], np.float32)
@@ -518,6 +519,7 @@ def evaluate_streams(args, out=None):
         config = replace(config, start_rule=args.start_rule)
     tolerances = reporting_tolerances(getattr(args, "report_tolerances_ms", None), tolerance)
     recover_cycles = motion_cycles.enabled(ckpt, config)
+    amplify = config.amplify_weak_motion and motion_cycles.is_main_model(ckpt)
     manifest = json.loads((root / "manifest.json").read_text())
     metadata = {s["session"]: s for s in manifest["sessions"]}
     if out is not None:
@@ -525,7 +527,8 @@ def evaluate_streams(args, out=None):
     records, sessions = [], []
     for name in manifest["split"][args.split]:
         arrays = load_arrays(root / name, include_phase=False)
-        p, q = probabilities(model, arrays["x"], arrays["valid"], ckpt["normalization"], args.device)
+        p, q = probabilities(model, arrays["x"], arrays["valid"], ckpt["normalization"], args.device,
+                             amplify=amplify)
         if ckpt["station_only"]:
             q[:] = 0
         infer_valid = prediction_mask(arrays["valid"], lag)
@@ -587,6 +590,7 @@ def evaluate_streams(args, out=None):
               "causal_similarity": ckpt.get("config", {}).get("causal_similarity", False),
               "synthetic_reps": ckpt.get("synthetic_reps", False),
               "start_rule": config.start_rule if complete else None,
+              "amplify_weak_motion": amplify,
               "end_refinement": config.refine_end,
               "recover_fast_reps": recover_cycles and config.fresh_starts_enabled,
               "fast_rep_cadence_frames": config.fast_rep_cadence_frames,
@@ -765,12 +769,14 @@ def predict(args):
     output_valid = np.zeros(len(t), bool)
     lag = model.config.lookahead_samples
     recover_cycles = motion_cycles.enabled(ckpt, config)
+    amplify = config.amplify_weak_motion and motion_cycles.is_main_model(ckpt)
     # Break at actual missing clocks; no interpolation and no phantom cycles.
     edges = np.r_[0, np.flatnonzero(np.diff(t) != DT_MS) + 1, len(t)]
     with (out / "events.jsonl").open("w") as event_file:
         for a, b in zip(edges[:-1], edges[1:]):
             state = None
             gravity = None
+            gain_state = None
             decoder.reset()
             recovery = (motion_cycles.MotionCycleRecovery(config.station_threshold,
                                                           config if config.fresh_starts_enabled else None)
@@ -781,6 +787,8 @@ def predict(args):
                     torch.cuda.synchronize()
                 started = time.perf_counter()
                 values = x[left:right]
+                if amplify:
+                    values, gain_state = amplify_weak_motion(values, gain_state)
                 if norm.get("rep_inputs") == "gravity":
                     values, gravity = gravity_features(values, gravity)
                 features = torch.tensor(((values - mean) / std).T[None], device=args.device)
@@ -846,6 +854,7 @@ def predict(args):
                "compute_ms_p95": float(np.percentile(latencies, 95)),
                "compute_ms_max": max(latencies), "maximum_buffer_delay_ms": (args.chunk - 1) * DT_MS,
                "end_refinement": config.refine_end, "causal_similarity": model.config.causal_similarity,
+               "amplify_weak_motion": amplify,
                "recover_fast_reps": recover_cycles and config.fresh_starts_enabled,
                "fast_rep_cadence_frames": config.fast_rep_cadence_frames,
                "decoder_confirmation_delay_ms": config.confirmation_frames * DT_MS,

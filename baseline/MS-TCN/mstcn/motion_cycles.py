@@ -17,13 +17,16 @@ MAX_CYCLE = 120
 HISTORY = max(START_HISTORY, MAX_CYCLE) + 12
 
 
-def enabled(checkpoint, decoder):
+def is_main_model(checkpoint):
     model = checkpoint.get("config", {})
-    return (decoder.recover_motion_cycles and decoder.start_rule == "learned"
-            and model.get("repetition_head") == "complete" and model.get("causal_similarity", False)
+    return (model.get("repetition_head") == "complete" and model.get("causal_similarity", False)
             and not model.get("acausal", False) and not model.get("lookahead_samples", 0)
             and checkpoint.get("synthetic_reps", False) and not checkpoint["station_only"]
             and checkpoint["normalization"].get("rep_inputs") == "gravity")
+
+
+def enabled(checkpoint, decoder):
+    return decoder.recover_motion_cycles and decoder.start_rule == "learned" and is_main_model(checkpoint)
 
 
 def _cycle_candidates(raw, offset, first_new):
