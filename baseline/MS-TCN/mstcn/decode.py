@@ -30,6 +30,7 @@ class DecoderConfig:
     set_gap_ms: int = SET_GAP_MS
     start_rule: str = "learned"
     refine_end: bool = False
+    recover_starts_after_gap: bool = True
 
     def __post_init__(self):
         if self.start_rule not in ("learned", "previous_end"):
@@ -77,9 +78,7 @@ class RepDecoder:
         if station[1] < c.station_threshold:
             self.last_rest = t
         self.station_history.append((t, self.last_rest))
-        end, distance, confidence, no_start = prediction
-        if 1 - no_start < c.start_threshold:
-            distance = 0
+        end = prediction[0]
         peak = (end >= c.end_threshold and end > self.previous_end_score
                 and all(end >= q[0] for _, _, q in future[:c.lag_frames]))
         self.previous_end_score = end
@@ -90,11 +89,12 @@ class RepDecoder:
             self.recent_end_scores.append(end)
         if not peak:
             return []
-        return self.close_peak(t, float(station[1]), end, distance, confidence, reported,
+        return self.close_peak(t, float(station[1]), prediction, reported,
                                len(self.station_history), lambda d: self.station_history[-d-1][1], end_ms)
 
-    def close_peak(self, t, station_probability, end, distance, confidence, reported, history_length, rest_at, end_ms):
+    def close_peak(self, t, station_probability, prediction, reported, history_length, rest_at, end_ms):
         c = self.config
+        end, distance, confidence, no_start = prediction
         if self.previous_peak is not None and t - self.previous_peak < c.refractory_ms:
             return []
         previous, self.previous_peak = self.previous_peak, t
@@ -105,9 +105,17 @@ class RepDecoder:
         distance = int(distance)
         if not 1 <= distance <= START_HISTORY or distance >= history_length:
             return []
-        start, rest_at_start = t - distance * DT_MS, rest_at(distance)
+        start = t - distance * DT_MS
         if end_ms <= start or (self.previous_rep_end is not None and start < self.previous_rep_end):
             return []
+        if c.start_rule == "learned":
+            threshold = c.start_threshold
+            if (c.recover_starts_after_gap and end >= .8 and station_probability >= .8 and
+                    (self.previous_rep_end is None or start - self.previous_rep_end >= 400)):
+                threshold *= .5
+            if 1 - no_start < threshold:
+                return []
+        rest_at_start = rest_at(distance)
         new_set = (self.previous_rep_end is None or
                    (start > self.previous_rep_end and rest_at_start is not None and rest_at_start >= self.previous_rep_end))
         self.previous_rep_end = end_ms
@@ -234,15 +242,11 @@ def decode_sequence(t, station_prob, boundary_prob, valid, config=None, lookahea
                     end_ms = clock
                     if c.refine_end and i >= END_REFINEMENT_FRAMES:
                         end_ms = refined_end_time(clock, end[i-END_REFINEMENT_FRAMES:i+END_REFINEMENT_FRAMES+1])
-                    _, distance, confidence, no_start = boundary_prob[a+i]
-                    if 1 - no_start < c.start_threshold:
-                        distance = 0
                     def rest_at(d):
                         j = last_rest[i-d]
                         return int(t[a+j]) if j >= 0 else None
                     reported = int(t[-1]) if offline else clock + c.confirmation_frames * DT_MS + lookahead_ms
-                    reps.extend(decoder.close_peak(clock, float(station_prob[a+i, 1]), end[i], distance,
-                                                   confidence, reported,
+                    reps.extend(decoder.close_peak(clock, float(station_prob[a+i, 1]), boundary_prob[a+i], reported,
                                                    i+1, rest_at, end_ms))
         return {"repetitions": reps, "counts": dict(Counter(r["station"] for r in reps)), "holds": holds,
                 "sets": group_sets(reps, c.set_gap_ms), "decoder": asdict(c)}

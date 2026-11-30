@@ -35,6 +35,8 @@ class WristModel:
                              synthetic_reps=ckpt.get("synthetic_reps", False),
                              features=ckpt["features"], model_features=ckpt.get("model_features", ckpt["features"]),
                              rep_inputs=self.norm.get("rep_inputs", "original"), start_rule=self.config.start_rule,
+                             recover_starts_after_gap=(self.head == "complete" and self.config.start_rule == "learned"
+                                                       and self.config.recover_starts_after_gap),
                              refine_end=self.config.refine_end,
                              model_lookahead_ms=None if self.model.config.acausal else self.lag * DT_MS,
                              decoder_confirmation_ms=self.config.confirmation_frames * DT_MS,

@@ -118,6 +118,27 @@ class CompleteRepTests(unittest.TestCase):
         self.assertEqual([(r["start_ms"], r["end_ms"], r["reported_at_ms"]) for r in bulk],
                          [(t[5], t[10] + 32, t[14]), (t[18], t[20], t[24])])
 
+    def test_restart_uses_proposed_start_gap_and_both_confidences(self):
+        t = np.arange(85) * DT_MS
+        p = np.tile([.2, .8], (len(t), 1))
+        q = np.zeros((len(t), 4))
+        # A first rep and a rep starting exactly 400 ms after it qualify.
+        q[[10, 22, 30, 42, 50, 58, 66, 74]] = [.8, 10, .1, .75]
+        q[42, 1] = 3       # 360 ms after the last accepted end.
+        q[50, 0] = .79     # Weak end.
+        p[58] = [.21, .79] # Weak station evidence.
+        q[66, 3] = .76     # Below the relaxed valid-start threshold.
+        q[74, 3] = .5      # Ordinary strong starts still qualify.
+        p[74] = [.99, .01]
+        valid = np.ones(len(t), bool)
+        for enabled, ends in [(True, [10, 30, 74]), (False, [74])]:
+            config = DecoderConfig(recover_starts_after_gap=enabled)
+            decoder = RepDecoder(config)
+            online = [r for i in range(len(t)) for r in decoder.step(t[i], p[i], q[i])]
+            bulk = decode_sequence(t, p, q, valid, config)["repetitions"]
+            self.assertEqual(online, bulk)
+            self.assertEqual([r["end_ms"] for r in bulk], [t[i] for i in ends])
+
     def test_endpoint_only_cross_validation_and_sensor_replay(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

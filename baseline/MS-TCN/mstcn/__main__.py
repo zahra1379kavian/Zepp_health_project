@@ -27,6 +27,12 @@ def main(argv=None):
                          help="endpoints uses --references and binary station presence, with no phase conversion")
     prepare.add_argument("--seed", type=int, default=42)
 
+    export = sub.add_parser("prepare-newstrength", help="Prepare NewStrength wrist CSVs with validated endpoint references")
+    export.add_argument("--source", type=Path, default=Path("NewStrength_20261127"))
+    export.add_argument("--references", type=Path, required=True)
+    export.add_argument("--output", type=Path, required=True)
+    export.add_argument("--seed", type=int, default=42)
+
     train = sub.add_parser("train", help="Train both heads, or an explicit station-only diagnostic")
     cv = sub.add_parser("cross-validate", help="Subject-wise folds with separate validation and pooled held-out scores")
     ablation = sub.add_parser("sensor-ablation", help="One-fold lookahead, inertial augmentation and waist comparisons")
@@ -204,6 +210,12 @@ def main(argv=None):
                                  args.references, args.seed, args.reference_mode)
         print(f"Saved {len(result['sessions'])} wrist streams from {result['subjects']} subjects; "
               f"excluded {len(result['excluded'])} source sessions: {args.output}")
+    elif args.command == "prepare-newstrength":
+        from .newstrength import prepare_newstrength
+        result = prepare_newstrength(args.source, args.output, args.references, args.seed)
+        repetitions = sum(stream["reference_repetitions"] for stream in result["sessions"])
+        print(f"Saved {len(result['sessions'])} wrist streams, {result['subjects']} participants, "
+              f"and {repetitions} validated repetitions: {args.output}")
     elif args.command == "demo":
         from .demo import run_demo
         run_demo(args.output, args.device)
