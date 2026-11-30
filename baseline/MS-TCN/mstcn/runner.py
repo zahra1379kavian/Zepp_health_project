@@ -588,6 +588,7 @@ def evaluate_streams(args, out=None):
               "synthetic_reps": ckpt.get("synthetic_reps", False),
               "start_rule": config.start_rule if complete else None,
               "end_refinement": config.refine_end,
+              "recover_fast_reps": recover_cycles and config.fresh_starts_enabled,
               "motion_cycle_confirmation_ms": motion_cycles.CONFIRM_FRAMES * DT_MS if recover_cycles else None,
               "decoder_confirmation_delay_ms": config.confirmation_frames * DT_MS,
               "model_lookahead_ms": None if acausal else lag * DT_MS,
@@ -770,7 +771,9 @@ def predict(args):
             state = None
             gravity = None
             decoder.reset()
-            recovery = motion_cycles.MotionCycleRecovery(config.station_threshold) if recover_cycles else None
+            recovery = (motion_cycles.MotionCycleRecovery(config.station_threshold,
+                                                          config if config.fresh_starts_enabled else None)
+                        if recover_cycles else None)
             for left in range(a, b, args.chunk):
                 right = min(b, left + args.chunk)
                 if str(args.device).startswith("cuda"):
@@ -796,7 +799,7 @@ def predict(args):
                     batch_events.extend(decoder.step(t[left+i-lag], None if p is None else p[i], q[i],
                                                      reported_at_ms=int(t[left+i])))
                 if recovery is not None:
-                    batch_events = recovery.process(t[left:right], x[left:right], p, batch_events)
+                    batch_events = recovery.process(t[left:right], x[left:right], p, batch_events, q[:, 0])
                 elapsed_ms = (time.perf_counter() - started) * 1000
                 latencies.append(elapsed_ms)
                 for event in batch_events:
@@ -842,6 +845,7 @@ def predict(args):
                "compute_ms_p95": float(np.percentile(latencies, 95)),
                "compute_ms_max": max(latencies), "maximum_buffer_delay_ms": (args.chunk - 1) * DT_MS,
                "end_refinement": config.refine_end, "causal_similarity": model.config.causal_similarity,
+               "recover_fast_reps": recover_cycles and config.fresh_starts_enabled,
                "decoder_confirmation_delay_ms": config.confirmation_frames * DT_MS,
                "motion_cycle_confirmation_ms": motion_cycles.CONFIRM_FRAMES * DT_MS if recover_cycles else None,
                "model_lookahead_ms": lag * DT_MS, "features": ckpt["features"],

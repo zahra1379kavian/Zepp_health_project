@@ -10,6 +10,8 @@ This variant uses gravity-aligned wrist inputs, causal motion similarity, and sy
 
 At inference, [motion cycle recovery](../mstcn/motion_cycles.py) uses the six signed wrist accelerometer and gyroscope channels to find an out-and-back rotation lasting 0.64–4.8 s. It confirms the candidate if its mean at-station probability reaches 0.50 or a similar recent motion cycle appeared within 12 s. A physical end requires three further samples (120 ms). Learned and physical events are merged in emission order, with the learned event first on ties. This applies to the causal, zero-lookahead gravity + similarity + synthetic complete-rep model with learned starts. Set `recover_motion_cycles` to `false` in the decoder JSON's `config` object to replay the neural decoder alone.
 
+After each counted rep, the decoder also checks whether a confirmed neural end belongs to a second, fast rep. The new start must fall within 200 ms of the preceding end, and the new rep must last 400–960 ms. The wrist gyroscope must reverse direction, and the accelerometer and gyroscope waveforms must resemble the preceding cycle in shape and amplitude. The check uses the existing neural end confirmation delay and runs for every exercise. Set `recover_fast_reps` to `false` in the decoder config to reproduce the motion-cycle-only table. End refinement uses the original motion-cycle decoder.
+
 The learned-start decoder halves the valid-start threshold for a first rep or a proposed
 start at least 400 ms after the last accepted end, if both the end probability and
 the at-station probability are at least 0.80. This applies to streaming and clip

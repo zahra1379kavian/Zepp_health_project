@@ -3,7 +3,7 @@ import unittest
 import numpy as np
 
 from baseline.mstcn.constants import DT_MS
-from baseline.mstcn.decode import DecoderConfig, decode_sequence
+from baseline.mstcn.decode import DecoderConfig, RepDecoder, decode_sequence
 from baseline.mstcn.motion_cycles import MotionCycleRecovery
 
 
@@ -49,3 +49,48 @@ class MotionCycleTests(unittest.TestCase):
         self.assertEqual(actual, expected)
         disabled = DecoderConfig(recover_motion_cycles=False)
         self.assertFalse(decode_sequence(t, station, scores, valid, disabled, wrist_sensors=self.x)['repetitions'])
+
+    def test_fresh_start_requires_a_second_cycle_and_matches_streaming(self):
+        t = self.t[:135]
+        phase = 2 * np.pi * (np.arange(len(t)) - 10) / 20
+        zero = np.zeros_like(phase)
+        x = np.column_stack((np.cos(phase), zero, 9.8 + zero, zero, np.sin(phase), zero))
+        scores = np.zeros((len(t), 4))
+        # Only the first and last complete peaks have an accepted learned start.
+        scores[[30, 110]] = [.95, 20, 1., 0.]
+        scores[[50, 70, 90, 130]] = [.95, 40, 0., 1.]
+        scores[134] = [.95, 20, 1., 0.]  # unconfirmed at EOF
+        valid = np.ones(len(t), bool)
+        station = self.station[:len(t)]
+        config = DecoderConfig()
+
+        def decode(raw, c=config):
+            return decode_sequence(t, station, scores, valid, c, wrist_sensors=raw)['repetitions']
+
+        expected = decode(x)
+        self.assertEqual([r['end_ms'] // DT_MS for r in expected], [30, 50, 70, 90, 110, 130])
+        self.assertEqual([r.get('source', 'learned') for r in expected],
+                         ['learned', 'fresh_start', 'fresh_start', 'fresh_start', 'learned', 'fresh_start'])
+        self.assertTrue(all(r['reported_at_ms'] - r['end_ms'] == 2 * DT_MS for r in expected))
+        self.assertTrue(all(a['end_ms'] <= b['start_ms'] for a, b in zip(expected, expected[1:])))
+        self.assertEqual([r['end_ms'] // DT_MS for r in decode(x, DecoderConfig(recover_fast_reps=False))],
+                         [30, 110])
+        for size in (1, 13):
+            neural = RepDecoder(config)
+            recovery = MotionCycleRecovery(config.station_threshold, config)
+            actual = []
+            for first in range(0, len(t), size):
+                chunk = slice(first, first + size)
+                events = [r for clock, p, q in zip(t[chunk], station[chunk], scores[chunk])
+                          for r in neural.step(clock, p, q)]
+                actual.extend(recovery.process(t[chunk], x[chunk], station[chunk], events, scores[chunk, 0]))
+            self.assertEqual(actual, expected)
+
+        one_direction = x.copy()
+        one_direction[:, 4] += 2
+        self.assertFalse(any(r.get('source') == 'fresh_start' for r in decode(one_direction)))
+        wrong_shape = x.copy()
+        wrong_shape[31:51, 0] *= -1
+        self.assertNotIn(t[50], [r['end_ms'] for r in decode(wrong_shape)])
+        valid[39] = False
+        self.assertEqual([r['end_ms'] // DT_MS for r in decode(x)], [30, 110, 130])

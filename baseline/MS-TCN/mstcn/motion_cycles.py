@@ -1,12 +1,14 @@
 """Causal out-and-back wrist cycles for the gravity/similarity/synthetic model."""
 
 from collections import deque
+from functools import lru_cache, partial
 
 import numpy as np
 from scipy.ndimage import minimum_filter1d
 from scipy.signal import lfilter
 
 from .constants import DT_MS, START_HISTORY
+from .decode import confirmed_end_peaks
 
 
 CONFIRM_FRAMES = 3
@@ -70,11 +72,108 @@ def _cycle_candidates(raw, offset, first_new):
         yield start[i], end[i]
 
 
+def _admitted_start(start, end, last_end):
+    if last_end is None or start >= last_end:
+        return start
+    if end - last_end >= max(6 * DT_MS, .65 * (end - start)):
+        return last_end
+    return None
+
+
+def _waveform(samples, start, end):
+    index = start + np.rint(np.linspace(0, end-start, 20)).astype(int)
+    window = samples[index].reshape(20, 2, 3)
+    centered = window - window.mean(axis=0)
+    energy = np.sqrt((centered**2).sum(axis=(0, 2)))
+    shape = centered / np.maximum(energy, 1e-8)[None, :, None]
+    # Keep the sign of the gyro. Speed alone cannot show a change of direction.
+    halves = window[:, 1, :].reshape(2, 10, 3)
+    vectors = halves.mean(axis=1)
+    net = np.linalg.norm(vectors, axis=1)
+    reversal = -np.dot(vectors[0], vectors[1]) / max(net.prod(), 1e-9)
+    balance = net.min() / max(net.max(), 1e-9)
+    coherence = np.min(net / np.maximum(np.linalg.norm(halves, axis=2).mean(axis=1), 1e-9))
+    return shape, energy, reversal >= .5 and balance >= .33 and coherence >= .45
+
+
+def _fresh_start(previous_start, last_end, end, waveform):
+    # At 25 Hz, search for a 0.40–0.96 s rep starting within 0.20 s of the last end.
+    if not 10 <= end - last_end <= 29:
+        return None
+    best = None
+    for start in range(max(last_end, end - 24), min(end - 10, last_end + 5) + 1):
+        shape, energy, reversed_direction = waveform(start, end)
+        if not reversed_direction:
+            continue
+        # A merged preceding rep can still have a matching final cycle.
+        references = {max(previous_start, last_end - (end - start))}
+        if 10 <= last_end - previous_start <= 32:
+            references.add(previous_start)
+        for reference in references:
+            if last_end - reference < 8:
+                continue
+            template, old_energy, _ = waveform(reference, last_end)
+            ratio = energy / np.maximum(old_energy, 1e-8)
+            similarity = float((shape * template).sum(axis=(0, 2)).mean())
+            if np.all((ratio >= .5) & (ratio <= 2)) and similarity >= .80:
+                if best is None or similarity > best[1]:
+                    best = start, similarity
+    return best
+
+
+class FreshStartRecovery:
+    """Revisit confirmed neural ends after learned and motion events have been merged."""
+
+    def __init__(self, config):
+        self.config = config
+        self.previous_start = self.last_end = None
+        self.score_tail = np.empty(0, np.float32)
+
+    def process(self, samples, activity, first_new, origin, end_scores, events):
+        lag = self.config.lag_frames
+        scores = np.r_[self.score_tail, end_scores]
+        tail = len(self.score_tail)
+        ends = confirmed_end_peaks(scores, self.config)
+        # One preceding score tests the rising edge even for one-sample chunks.
+        self.score_tail = scores[-(lag + 1):].copy()
+        ends = ends[ends + lag >= tail] + first_new - tail
+        pending = [(e["reported_at_ms"], 0, e["end_ms"], e) for e in events]
+        for k in ends:
+            clock = int(origin + k * DT_MS)
+            pending.append((clock + lag * DT_MS, 1, clock, None))
+        # The retained raw history exceeds two short cycles and the FIR warm-up.
+        smooth = lfilter(np.ones(3) / 3, [1], samples[:, :6], axis=0)
+        waveform = lru_cache(maxsize=128)(partial(_waveform, smooth))
+        accepted = []
+        for reported, _, end, event in sorted(pending, key=lambda item: item[:3]):
+            if event is not None:
+                start = _admitted_start(event["start_ms"], end, self.last_end)
+                if start is None:
+                    continue
+                event = dict(event, start_ms=start)
+            else:
+                if self.last_end is None:
+                    continue
+                k = (end-origin) // DT_MS
+                match = _fresh_start((self.previous_start-origin) // DT_MS,
+                                     (self.last_end-origin) // DT_MS, k, waveform)
+                if match is None:
+                    continue
+                frame, confidence = match
+                start = int(origin + frame * DT_MS)
+                event = dict(station="unknown", start_ms=start, end_ms=end, reported_at_ms=reported,
+                             activity_probability=float(activity[k]), confidence=confidence, source="fresh_start")
+            accepted.append(event)
+            self.previous_start, self.last_end = start, end
+        return accepted
+
+
 class MotionCycleRecovery:
     """Merge learned and physical intervals in emission order on one contiguous run."""
 
-    def __init__(self, station_threshold=.5):
+    def __init__(self, station_threshold=.5, fresh_start_config=None):
         self.station_threshold = station_threshold
+        self.fresh_starts = FreshStartRecovery(fresh_start_config) if fresh_start_config is not None else None
         self.raw_tail = np.empty((0, 6), np.float32)
         self.station_tail = np.empty(0, np.float32)
         self.frames = 0
@@ -104,7 +203,7 @@ class MotionCycleRecovery:
         self.templates.append((clock, duration, energy, shape))
         return confidence
 
-    def process(self, t, raw, station, learned):
+    def process(self, t, raw, station, learned, end_scores=None):
         """Consume raw samples and the learned events available at those sample clocks."""
         output = []
         event_times = [e["reported_at_ms"] for e in learned]
@@ -128,18 +227,23 @@ class MotionCycleRecovery:
                                         activity_probability=activity, confidence=confidence,
                                         source="motion_cycle"))
             # Stable sort gives learned events priority when both become available together.
-            rests = np.flatnonzero(probabilities < self.station_threshold)
+            previous_end = self.fresh_starts.last_end if self.fresh_starts is not None else self.last_end
+            merged = []
             for event in sorted(pending, key=lambda e: e["reported_at_ms"]):
-                start, end = event["start_ms"], event["end_ms"]
-                if self.last_end is not None and start < self.last_end:
-                    if end - self.last_end < max(6 * DT_MS, .65 * (end-start)):
-                        continue
-                    start = self.last_end
+                start = _admitted_start(event["start_ms"], event["end_ms"], self.last_end)
+                if start is not None:
+                    merged.append(dict(event, start_ms=start))
+                    self.last_end = event["end_ms"]
+            if self.fresh_starts is not None:
+                merged = self.fresh_starts.process(samples, probabilities, first, origin, end_scores[left:right], merged)
+            rests = np.flatnonzero(probabilities < self.station_threshold)
+            for event in merged:
+                start = event["start_ms"]
                 pos = np.searchsorted(rests, (start-origin)//DT_MS, side="right")
                 last_rest = origin + int(rests[pos-1])*DT_MS if pos else self.last_rest_before_tail
-                new_set = self.last_end is None or (start > self.last_end and last_rest >= self.last_end)
-                output.append(dict(event, start_ms=start, new_set=new_set))
-                self.last_end = end
+                new_set = previous_end is None or (start > previous_end and last_rest >= previous_end)
+                output.append(dict(event, new_set=new_set))
+                previous_end = event["end_ms"]
             self.frames += right - left
             tail = max(0, len(samples) - HISTORY)
             pos = np.searchsorted(rests, tail)

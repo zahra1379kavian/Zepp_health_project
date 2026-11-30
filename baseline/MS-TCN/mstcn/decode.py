@@ -16,6 +16,17 @@ def refined_end_time(peak_ms, scores):
     return peak_ms + round(np.average(END_WINDOW_OFFSETS_MS, weights=np.asarray(scores, dtype=np.float64)))
 
 
+def confirmed_end_peaks(end, config):
+    """Indices whose rising edge and following confirmation samples are available."""
+    n = len(end) - config.confirmation_frames
+    if n <= 0:
+        return np.empty(0, dtype=int)
+    peaks = (end[:n] >= config.end_threshold) & (end[:n] > np.r_[-1., end[:n-1]])
+    for lag in range(1, config.lag_frames + 1):
+        peaks &= end[:n] >= end[lag:lag+n]
+    return np.flatnonzero(peaks)
+
+
 @dataclass
 class DecoderConfig:
     start_threshold: float = .5
@@ -32,6 +43,7 @@ class DecoderConfig:
     refine_end: bool = False
     recover_starts_after_gap: bool = True
     recover_motion_cycles: bool = True
+    recover_fast_reps: bool = True
 
     def __post_init__(self):
         if self.start_rule not in ("learned", "previous_end"):
@@ -52,6 +64,11 @@ class DecoderConfig:
     @property
     def confirmation_frames(self):
         return END_REFINEMENT_FRAMES if self.refine_end else self.lag_frames
+
+    @property
+    def fresh_starts_enabled(self):
+        return (self.recover_fast_reps and self.recover_motion_cycles and
+                self.start_rule == "learned" and not self.refine_end)
 
 
 class RepDecoder:
@@ -232,15 +249,9 @@ def decode_sequence(t, station_prob, boundary_prob, valid, config=None, lookahea
                 decoder.reset()
                 run_start = len(reps)
                 end = boundary_prob[a:b, 0]
-                n = len(end) - c.confirmation_frames
-                if n <= 0:
-                    continue
-                peaks = (end[:n] >= c.end_threshold) & (end[:n] > np.r_[-1., end[:n-1]])
-                for lag in range(1, c.lag_frames + 1):
-                    peaks &= end[:n] >= end[lag:lag+n]
                 last_rest = np.maximum.accumulate(np.where(station_prob[a:b, 1] < c.station_threshold,
                                                            np.arange(b-a), -1))
-                for i in np.flatnonzero(peaks):
+                for i in confirmed_end_peaks(end, c):
                     clock = int(t[a+i])
                     end_ms = clock
                     if c.refine_end and i >= END_REFINEMENT_FRAMES:
@@ -253,8 +264,9 @@ def decode_sequence(t, station_prob, boundary_prob, valid, config=None, lookahea
                                                    i+1, rest_at, end_ms))
                 if wrist_sensors is not None and c.recover_motion_cycles and c.start_rule == "learned":
                     from .motion_cycles import MotionCycleRecovery
-                    recovery = MotionCycleRecovery(c.station_threshold)
-                    reps[run_start:] = recovery.process(t[a:b], wrist_sensors[a:b], station_prob[a:b], reps[run_start:])
+                    recovery = MotionCycleRecovery(c.station_threshold, c if c.fresh_starts_enabled else None)
+                    reps[run_start:] = recovery.process(t[a:b], wrist_sensors[a:b], station_prob[a:b],
+                                                        reps[run_start:], end)
         return {"repetitions": reps, "counts": dict(Counter(r["station"] for r in reps)), "holds": holds,
                 "sets": group_sets(reps, c.set_gap_ms), "decoder": asdict(c)}
     hold_start = None

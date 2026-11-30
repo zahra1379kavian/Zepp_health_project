@@ -40,6 +40,7 @@ class WristModel:
                              recover_starts_after_gap=(self.head == "complete" and self.config.start_rule == "learned"
                                                        and self.config.recover_starts_after_gap),
                              refine_end=self.config.refine_end,
+                             recover_fast_reps=self.motion_cycles and self.config.fresh_starts_enabled,
                              model_lookahead_ms=None if self.model.config.acausal else self.lag * DT_MS,
                              decoder_confirmation_ms=self.config.confirmation_frames * DT_MS,
                              motion_cycle_confirmation_ms=(motion_cycles.CONFIRM_FRAMES * DT_MS

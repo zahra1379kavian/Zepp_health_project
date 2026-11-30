@@ -53,15 +53,16 @@ def configure_font():
     return family
 
 
-def render(summary, clip_count, path, labels, six):
+def render(summary, clip_count, path, labels, six, fresh_starts):
     configure_font()
     figure = plt.figure(figsize=(10.5, 4.6) if six else (10.8, 7.4), facecolor='white')
     ink = '#142437'
     secondary = '#45566b'
     figure.text(.042, .925 if six else .943, 'Gravity + Similarity + Simulated Reps',
                 fontsize=24, weight='bold', color=ink)
+    decoder = 'Motion cycles + fresh starts' if fresh_starts else 'Motion-cycle recovery'
     figure.text(.043, .841 if six else .895,
-                f'Motion-cycle recovery  ·  Unseen exercises  ·  Five participant folds  ·  {clip_count:,} clips  ·  '
+                f'{decoder}  ·  Unseen exercises  ·  Five participant folds  ·  {clip_count:,} clips  ·  '
                 f'{int(summary.loc["Overall", "total"]):,} labeled reps', fontsize=11.5, color=secondary)
     bbox = [.041, .16, .918, .605] if six else [.041, .100, .918, .739]
     for dist, alpha in ((.008, .035), (.004, .06), (.002, .09)):
@@ -115,7 +116,10 @@ def main():
     export = summary[['total', 'TP', 'FN', 'FP', 'FP_rest', 'FP_activity', 'cnt_error', *RATES]].copy()
     export.index = pd.Index([labels[activity] for activity in export.index], name='Activity')
     export.to_csv(output / 'holdout_kpis.csv', float_format='%.6f')
-    render(summary, len(clips), output / 'holdout_kpis.png', labels, six)
+    fresh_starts = clips.get('recover_fast_reps', pd.Series(False, index=clips.index))
+    if fresh_starts.nunique(dropna=False) != 1:
+        raise ValueError("Clips were replayed with different fresh-start settings")
+    render(summary, len(clips), output / 'holdout_kpis.png', labels, six, fresh_starts.iloc[0])
     print(export.to_string(float_format=lambda value: f'{value:.2f}'))
     f1 = 2 * summary['TP'] / (2 * summary['TP'] + summary['FN'] + summary['FP'])
     print('Pooled overlap F1', round(100 * f1.iloc[0], 3))

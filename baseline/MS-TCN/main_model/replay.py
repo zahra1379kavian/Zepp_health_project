@@ -47,6 +47,7 @@ def replay_fold(fold, fits, sessions, reference_signatures, fold_subjects):
             assert signature == reference_signatures[session, wrist, exercise], (session, wrist, exercise)
             _, _, metrics, delays = score(models[exercise].predict(t, x), y)
             rows.append(dict(fold=fold, session=session, device=wrist, activity=exercise,
+                             recover_fast_reps=models[exercise].metadata['recover_fast_reps'],
                              clip_sha256=signature, matched_delay_ms=delays, **metrics))
     print(f'Fold {fold}: {len(sessions)} test sessions, {len(rows)} exercise clips, {sum(r["total"] for r in rows)} labeled reps',
           flush=True)
