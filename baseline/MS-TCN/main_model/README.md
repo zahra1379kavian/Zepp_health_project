@@ -42,11 +42,25 @@ python "$model_dir/render.py" --available
 
 The control replay verifies the archived clip scores and emission delays. Both replays check the clip and decoder signatures. The original table and its clip records are archived in [unamplified/](six_exercise_kpis/unamplified/).
 
+The updated 68-fit figure enables a lower start-confidence threshold when the wrist shows three consecutive cycles at a consistent pace. At a confirmed neural end, the decoder tests periods of 0.64–3.2 s within 20% of the proposed rep duration. Each adjacent pair needs mean accelerometer and gyroscope waveform similarity of at least 0.70, comparable motion amplitudes, and centered gyroscope RMS of at least 0.12 rad/s in all three cycles. A match halves the ordinary learned-start threshold. The rule uses sensor history through the proposed end and the existing confirmation delay. Enable it in streaming or full-session evaluation by setting `relax_start_on_cadence` to `true` in the decoder JSON's `config` object.
+
+The pull-up training trial used 192 fine-tuning updates for each arm of each fold. Three of eight windows per batch were drawn from either the ordinary positive pool or windows containing a complete rep of at most 1.5 s in the top quarter of training-rep angular speed. Both arms used the same three other positive draws, two rest draws, checkpoint and frozen decoder settings. Pull-ups and squats were excluded from training. The training comparison in the figure footer uses only the five pull-up fits. [Pooled results](six_exercise_kpis/short_fast_trial/summary.csv) · [Results by fold](six_exercise_kpis/short_fast_trial/per_fold.csv)
+
+To reproduce the updated figure on the same 979 clips, run from the repository root. The original figure, table and clip records are in [published/](six_exercise_kpis/short_fast_trial/published/).
+
+```bash
+model_dir=baseline/MS-TCN/main_model
+snapshot="$model_dir/six_exercise_kpis/short_fast_trial/published/replayed_clips_available.json"
+python "$model_dir/short_fast_trial.py" --device cpu --snapshot "$snapshot" --cadence-starts
+python "$model_dir/replay.py" --snapshot "$snapshot" --cadence-starts
+python "$model_dir/render.py" --available --pull-up-trial
+```
+
 To update the KPI figure and CSV with finished holdout folds, run calibration, replay, and rendering from the repository root. The CSV records the exact participant folds for each exercise. Repeat the commands as more fits finish.
 
 ```bash
 python baseline/MS-TCN/main_model/calibrate_cadence.py --available
-python baseline/MS-TCN/main_model/replay.py --available
+python baseline/MS-TCN/main_model/replay.py --available --cadence-starts
 python baseline/MS-TCN/main_model/render.py --available
 ```
 

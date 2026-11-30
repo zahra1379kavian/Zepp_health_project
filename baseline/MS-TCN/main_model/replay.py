@@ -13,6 +13,7 @@ from baseline.mstcn.analyses.reference import WristModel
 from baseline.rep_benchmark.protocol import clips, clip_signature, rep, score, session_plan, utils
 
 WORK = Path(__file__).parent
+OVERSAMPLED = WORK / 'oversampled_holdouts'
 RUNS = Path('baseline/MS-TCN/experiment_runs')
 PHASE = RUNS / 'feishu_wrist_rep_comparison/phase_sequence_model'
 RAW = Path('strength_training/strength_training_data_clean')
@@ -24,6 +25,10 @@ def read(path):
 
 def fit_path(assignment):
     return Path(assignment['report']).parent / assignment['exercise']
+
+
+def oversampled_path(assignment):
+    return OVERSAMPLED / f"fold_{assignment['fold']}" / assignment['exercise']
 
 
 def fit_ready(folder):

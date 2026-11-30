@@ -50,12 +50,12 @@ def attenuate(x, factor):
     return out
 
 
-def arrays(folder, name, reviews):
+def arrays(folder, name, reviews, excluded):
     base = BASE / name
     def load(path, key):
         return np.load(path / (key+'.npy'), mmap_mode='r', allow_pickle=False)
     raw, t, y = (load(base,k) for k in ('x','t','y'))
-    forbidden = np.isin(y, [CLASSES.index('leg_raise'), CLASSES.index('rowing')])
+    forbidden = np.isin(y, [CLASSES.index(exercise) for exercise in excluded])
     valid = load(base,'valid') & ~forbidden
     local = folder / 'data' / name
     if (local/'references.json').is_file():
@@ -63,7 +63,7 @@ def arrays(folder, name, reviews):
         coverage, refs = load(local,'coverage'), read(local/'references.json')
     else:
         _, coverage, refs, _ = phase_label_targets(t,load(base,'raw'),valid)
-    assert not any(r['station'] in ('leg_raise','rowing') for r in refs)
+    assert not any(r['station'] in excluded for r in refs)
     sample = dict(x=raw, t=t, y=y, valid=valid, coverage=coverage)
     sample.update(complete_targets(sample, refs, reviews))
     return sample
@@ -75,9 +75,10 @@ class Pool:
         self.positives, self.rest, self.reviewed = [], [], []
         self.review_count = 0
         reviews = read(REVIEWS)['intervals']
+        excluded = [manifest['analysis'][key] for key in ('held_out_exercise', 'selection_exercise')]
         for i, name in enumerate(manifest['split']['train']):
             selected = [r for r in reviews if r['session']==name]
-            z = arrays(folder,name,selected)
+            z = arrays(folder,name,selected,excluded)
             self.data.append(z)
             for a,b in runs(z['valid']):
                 for left in range(a,b-LENGTH+1,128):
