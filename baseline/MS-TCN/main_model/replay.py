@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path.cwd()))
 
 import torch
 from baseline.mstcn.analyses.reference import WristModel
-from baseline.rep_benchmark.protocol import clips, clip_signature, score, session_plan
+from baseline.rep_benchmark.protocol import clips, clip_signature, rep, score, session_plan, utils
 
 WORK = Path(__file__).parent
 RUNS = Path('baseline/MS-TCN/experiment_runs')
@@ -22,7 +22,7 @@ def read(path):
     return json.loads(path.read_text())
 
 
-def replay_fold(fold, fits, sessions, reference_signatures, fold_subjects):
+def replay_fold(fold, fits, sessions, reference_signatures, fold_subjects, cadence=False):
     torch.set_num_threads(2)
     torch.set_num_interop_threads(1)
     models, eligible_streams, rows = {}, {}, []
@@ -33,7 +33,10 @@ def replay_fold(fold, fits, sessions, reference_signatures, fold_subjects):
         for part, assignments in data['split'].items():
             assert {people[stream] for stream in assignments} == set(fold_subjects[part]), (fold, part, path)
         eligible_streams[exercise] = {streams[stream] for stream in data['split']['test']}
-        model = WristModel(path, 'cpu')
+        decoder_path = path / ('cadence_decoder.json' if cadence else 'decoder.json')
+        model = WristModel(path, 'cpu', decoder_path=decoder_path)
+        if cadence:
+            assert model.config.fast_rep_cadence_frames is not None and model.metadata['recover_fast_reps']
         assert model.motion_cycles, path
         assert (model.head, model.metadata['rep_inputs'], model.metadata['causal_similarity'],
                 model.metadata['synthetic_reps'], model.metadata['start_rule']) == (
@@ -45,7 +48,14 @@ def replay_fold(fold, fits, sessions, reference_signatures, fold_subjects):
                 continue
             signature = clip_signature(t, y)
             assert signature == reference_signatures[session, wrist, exercise], (session, wrist, exercise)
-            _, _, metrics, delays = score(models[exercise].predict(t, x), y)
+            model = models[exercise]
+            gt, events, metrics, delays = score(model.predict(t, x), y)
+            if cadence:
+                matches, _, _ = rep.match_reps_greedy(gt, events)
+                metrics.update(fast_rep_cadence_frames=model.config.fast_rep_cadence_frames,
+                               decoder_sha256=model.metadata['decoder_sha256'],
+                               subsecond_total=sum(r['end'] - r['start'] < utils.FS for r in gt),
+                               subsecond_TP=sum(r['end'] - r['start'] < utils.FS for r, _ in matches))
             rows.append(dict(fold=fold, session=session, device=wrist, activity=exercise,
                              recover_fast_reps=models[exercise].metadata['recover_fast_reps'],
                              clip_sha256=signature, matched_delay_ms=delays, **metrics))
@@ -96,7 +106,7 @@ def main():
         futures = [
             pool.submit(replay_fold, fold, {e: fits[fold, e] for e in exercises},
                         [item['session'] for item in plan if item['fold'] == fold and item['assignment'] == 'held_out'],
-                        signatures, splits)
+                        signatures, splits, args.six_exercises)
             for fold, splits in fold_subjects.items()
         ]
         for future in as_completed(futures):

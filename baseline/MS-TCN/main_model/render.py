@@ -53,14 +53,13 @@ def configure_font():
     return family
 
 
-def render(summary, clip_count, path, labels, six, fresh_starts):
+def render(summary, clip_count, path, labels, six, decoder):
     configure_font()
     figure = plt.figure(figsize=(10.5, 4.6) if six else (10.8, 7.4), facecolor='white')
     ink = '#142437'
     secondary = '#45566b'
     figure.text(.042, .925 if six else .943, 'Gravity + Similarity + Simulated Reps',
                 fontsize=24, weight='bold', color=ink)
-    decoder = 'Motion cycles + fresh starts' if fresh_starts else 'Motion-cycle recovery'
     figure.text(.043, .841 if six else .895,
                 f'{decoder}  ·  Unseen exercises  ·  Five participant folds  ·  {clip_count:,} clips  ·  '
                 f'{int(summary.loc["Overall", "total"]):,} labeled reps', fontsize=11.5, color=secondary)
@@ -119,7 +118,12 @@ def main():
     fresh_starts = clips.get('recover_fast_reps', pd.Series(False, index=clips.index))
     if fresh_starts.nunique(dropna=False) != 1:
         raise ValueError("Clips were replayed with different fresh-start settings")
-    render(summary, len(clips), output / 'holdout_kpis.png', labels, six, fresh_starts.iloc[0])
+    decoder = 'Motion cycles + fresh starts' if fresh_starts.iloc[0] else 'Motion-cycle recovery'
+    if 'fast_rep_cadence_frames' in clips:
+        if clips.fast_rep_cadence_frames.isna().any():
+            raise ValueError("Missing cadence settings for some clips")
+        decoder = 'Waveform + cadence recovery'
+    render(summary, len(clips), output / 'holdout_kpis.png', labels, six, decoder)
     print(export.to_string(float_format=lambda value: f'{value:.2f}'))
     f1 = 2 * summary['TP'] / (2 * summary['TP'] + summary['FN'] + summary['FP'])
     print('Pooled overlap F1', round(100 * f1.iloc[0], 3))

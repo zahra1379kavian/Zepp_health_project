@@ -10,7 +10,9 @@ This variant uses gravity-aligned wrist inputs, causal motion similarity, and sy
 
 At inference, [motion cycle recovery](../mstcn/motion_cycles.py) uses the six signed wrist accelerometer and gyroscope channels to find an out-and-back rotation lasting 0.64–4.8 s. It confirms the candidate if its mean at-station probability reaches 0.50 or a similar recent motion cycle appeared within 12 s. A physical end requires three further samples (120 ms). Learned and physical events are merged in emission order, with the learned event first on ties. This applies to the causal, zero-lookahead gravity + similarity + synthetic complete-rep model with learned starts. Set `recover_motion_cycles` to `false` in the decoder JSON's `config` object to replay the neural decoder alone.
 
-After each counted rep, the decoder also checks whether a confirmed neural end belongs to a second, fast rep. The new start must fall within 200 ms of the preceding end, and the new rep must last 400–960 ms. The wrist gyroscope must reverse direction, and the accelerometer and gyroscope waveforms must resemble the preceding cycle in shape and amplitude. The check uses the existing neural end confirmation delay and runs for every exercise. Set `recover_fast_reps` to `false` in the decoder config to reproduce the motion-cycle-only table. End refinement uses the original motion-cycle decoder.
+After each counted rep, the six-exercise decoder checks whether a confirmed neural end belongs to a second, fast rep. The new start must fall within 200 ms of the preceding end, and the new rep must last 400–960 ms. A waveform similarity of 0.80 to the preceding cycle is sufficient. A similarity of 0.70 is sufficient when the wrist gyroscope reverses direction and the candidate duration agrees with **both** preceding rep durations. The two preceding reps must also be separated by at most 200 ms. Both rules require accelerometer and gyroscope amplitudes within 0.5–2 times those of the reference cycle. The check uses the existing neural end confirmation delay and runs for every exercise.
+
+Each fit selects its cadence tolerance (40, 80, or 120 ms) on the paired validation exercise using the existing participant split. Selection minimizes the sum of missed and extra reps, breaking ties by clip count error, rest false positives, and then tighter tolerance. The fit's `cadence_decoder.json` records all three trials and the selected setting. The wrist benchmark adapter loads it when present. For streaming inference, pass that file to `--decoder`. The original `decoder.json` reproduces the reversal-plus-waveform rule. A cadence tolerance of zero uses the strong waveform rule alone.
 
 The learned-start decoder halves the valid-start threshold for a first rep or a proposed
 start at least 400 ms after the last accepted end, if both the end probability and
@@ -25,9 +27,10 @@ the candidate closest to the label.
 
 Run the scripts from the repository root. To regenerate the assignment index, use `python baseline/MS-TCN/main_model/worker.py manifest`.
 
-To regenerate the six-exercise table from the frozen checkpoints:
+To regenerate the six-exercise table from the frozen checkpoints, run the calibration once per set of fits, then replay and render.
 
 ```bash
+python baseline/MS-TCN/main_model/calibrate_cadence.py
 python baseline/MS-TCN/main_model/replay.py --six-exercises
 python baseline/MS-TCN/main_model/render.py --six-exercises
 ```

@@ -44,8 +44,13 @@ class DecoderConfig:
     recover_starts_after_gap: bool = True
     recover_motion_cycles: bool = True
     recover_fast_reps: bool = True
+    # None reproduces the original reversal + waveform decoder. Zero uses the waveform alone.
+    fast_rep_cadence_frames: int | None = None
 
     def __post_init__(self):
+        if self.fast_rep_cadence_frames is not None and (
+                type(self.fast_rep_cadence_frames) is not int or self.fast_rep_cadence_frames < 0):
+            raise ValueError("Cadence tolerance must be a nonnegative number of frames")
         if self.start_rule not in ("learned", "previous_end"):
             raise ValueError("Unknown start rule")
         if self.refine_end and self.start_rule != "learned":

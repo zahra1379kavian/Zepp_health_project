@@ -14,10 +14,13 @@ from ..runner import decoder_config, digest, load_checkpoint, probabilities, pre
 
 
 class WristModel:
-    def __init__(self, fold, device, start_rule=None, refine_end=False):
+    def __init__(self, fold, device, start_rule=None, refine_end=False, decoder_path=None):
         path = fold / "model/best.pt"
         self.model, ckpt = load_checkpoint(path, device, fold / "data")
-        self.config, _, _ = decoder_config(fold / "decoder.json", path, refine_end=refine_end)
+        if decoder_path is None:
+            calibrated = fold / "cadence_decoder.json"
+            decoder_path = calibrated if calibrated.is_file() else fold / "decoder.json"
+        self.config, _, _ = decoder_config(decoder_path, path, refine_end=refine_end)
         self.head = self.model.config.repetition_head
         if ckpt["station_only"] or any(f not in utils.REQUIRED_COLS for f in ckpt["features"]):
             raise ValueError("This benchmark requires a wrist-only repetition checkpoint")
@@ -32,7 +35,7 @@ class WristModel:
         self.motion_cycles = motion_cycles.enabled(ckpt, self.config)
         self.metadata = dict(checkpoint=str(path), checkpoint_sha256=digest(path),
                              acausal=self.model.config.acausal, future_context_ms=self.model.future_samples * DT_MS,
-                             decoder_sha256=digest(fold / "decoder.json"), head=self.head,
+                             decoder_sha256=digest(decoder_path), head=self.head,
                              causal_similarity=self.model.config.causal_similarity,
                              synthetic_reps=ckpt.get("synthetic_reps", False),
                              features=ckpt["features"], model_features=ckpt.get("model_features", ckpt["features"]),
@@ -41,6 +44,7 @@ class WristModel:
                                                        and self.config.recover_starts_after_gap),
                              refine_end=self.config.refine_end,
                              recover_fast_reps=self.motion_cycles and self.config.fresh_starts_enabled,
+                             fast_rep_cadence_frames=self.config.fast_rep_cadence_frames,
                              model_lookahead_ms=None if self.model.config.acausal else self.lag * DT_MS,
                              decoder_confirmation_ms=self.config.confirmation_frames * DT_MS,
                              motion_cycle_confirmation_ms=(motion_cycles.CONFIRM_FRAMES * DT_MS

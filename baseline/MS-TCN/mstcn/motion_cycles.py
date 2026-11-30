@@ -96,15 +96,20 @@ def _waveform(samples, start, end):
     return shape, energy, reversal >= .5 and balance >= .33 and coherence >= .45
 
 
-def _fresh_start(previous_start, last_end, end, waveform):
+def _fresh_start(previous_start, last_end, end, waveform, previous_duration, cadence_frames):
     # At 25 Hz, search for a 0.40–0.96 s rep starting within 0.20 s of the last end.
     if not 10 <= end - last_end <= 29:
         return None
     best = None
     for start in range(max(last_end, end - 24), min(end - 10, last_end + 5) + 1):
         shape, energy, reversed_direction = waveform(start, end)
-        if not reversed_direction:
+        if cadence_frames is None and not reversed_direction:
             continue
+        duration = end - start
+        cadence_match = (cadence_frames and reversed_direction and previous_duration is not None
+                         and abs(duration - previous_duration) <= cadence_frames
+                         and abs(duration - (last_end - previous_start)) <= cadence_frames)
+        minimum_similarity = .70 if cadence_match else .80
         # A merged preceding rep can still have a matching final cycle.
         references = {max(previous_start, last_end - (end - start))}
         if 10 <= last_end - previous_start <= 32:
@@ -115,7 +120,7 @@ def _fresh_start(previous_start, last_end, end, waveform):
             template, old_energy, _ = waveform(reference, last_end)
             ratio = energy / np.maximum(old_energy, 1e-8)
             similarity = float((shape * template).sum(axis=(0, 2)).mean())
-            if np.all((ratio >= .5) & (ratio <= 2)) and similarity >= .80:
+            if np.all((ratio >= .5) & (ratio <= 2)) and similarity >= minimum_similarity:
                 if best is None or similarity > best[1]:
                     best = start, similarity
     return best
@@ -127,6 +132,7 @@ class FreshStartRecovery:
     def __init__(self, config):
         self.config = config
         self.previous_start = self.last_end = None
+        self.penultimate_duration = None
         self.score_tail = np.empty(0, np.float32)
 
     def process(self, samples, activity, first_new, origin, end_scores, events):
@@ -156,7 +162,8 @@ class FreshStartRecovery:
                     continue
                 k = (end-origin) // DT_MS
                 match = _fresh_start((self.previous_start-origin) // DT_MS,
-                                     (self.last_end-origin) // DT_MS, k, waveform)
+                                     (self.last_end-origin) // DT_MS, k, waveform,
+                                     self.penultimate_duration, self.config.fast_rep_cadence_frames)
                 if match is None:
                     continue
                 frame, confidence = match
@@ -164,6 +171,10 @@ class FreshStartRecovery:
                 event = dict(station="unknown", start_ms=start, end_ms=end, reported_at_ms=reported,
                              activity_probability=float(activity[k]), confidence=confidence, source="fresh_start")
             accepted.append(event)
+            # A pause breaks the cadence history. The first rep after it can seed a new pair.
+            self.penultimate_duration = ((self.last_end - self.previous_start) // DT_MS
+                                         if self.last_end is not None and start - self.last_end <= 5 * DT_MS
+                                         else None)
             self.previous_start, self.last_end = start, end
         return accepted
 
