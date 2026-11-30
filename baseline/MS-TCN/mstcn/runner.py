@@ -480,16 +480,21 @@ def score_cache(cache, config, tolerance, require_station=True):
     return aggregate_repetitions(scores, rows)
 
 
-def decoder_config(path, checkpoint_path, default_tolerance=400, *, refine_end=False):
+def decoder_config(path, checkpoint_path, default_tolerance=400, *, refine_end=False, checkpoint=None):
+    if path is None and checkpoint is not None and checkpoint.get("short_fast_finetuning", {}).get("arm") == "oversampled":
+        path = Path(checkpoint_path).parent.parent / "cadence_decoder.json"
     if path is None:
         return DecoderConfig(refine_end=refine_end), default_tolerance, "defaults_not_validation_selected"
     data = json.loads(Path(path).read_text())
     if data.get("checkpoint_sha256") != digest(checkpoint_path) or data.get("selected_on") != "validation":
         raise ValueError("Decoder configuration must be selected on validation for this checkpoint")
-    config = data["config"]
+    config = dict(data["config"])
+    # Decoder files saved during the pull-up threshold trial may still include this retired field.
+    config.pop("relax_start_on_cadence", None)
     if refine_end:
         config["refine_end"] = True
-    return DecoderConfig(**config), data["tolerance_ms"], "validation_selected"
+    selection = "frozen_parent_validation_settings" if "parent_decoder_sha256" in data else "validation_selected"
+    return DecoderConfig(**config), data["tolerance_ms"], selection
 
 
 def evaluate(args):
@@ -510,7 +515,7 @@ def evaluate_streams(args, out=None):
     binary_station = ckpt.get("classes") == STATION_STATES
     station_metrics = bool(ckpt.get("classes", CLASSES)) and not binary_station
     config, tolerance, selection = decoder_config(args.decoder, args.checkpoint, args.tolerance_ms,
-                                                   refine_end=getattr(args, "refine_end", False))
+                                                 refine_end=getattr(args, "refine_end", False), checkpoint=ckpt)
     if config.refine_end and not complete:
         raise ValueError("End refinement requires a complete-rep checkpoint")
     if getattr(args, "start_rule", None):
@@ -744,7 +749,7 @@ def predict(args):
             input_side in ("left_wrist", "right_wrist") and input_side != ckpt["location"]):
         raise ValueError("Input wrist side differs from the checkpoint's training location")
     config, _, selection = decoder_config(args.decoder, args.checkpoint,
-                                          refine_end=getattr(args, "refine_end", False))
+                                          refine_end=getattr(args, "refine_end", False), checkpoint=ckpt)
     if config.refine_end and model.config.repetition_head != "complete":
         raise ValueError("End refinement requires a complete-rep checkpoint")
     features = ckpt["features"]

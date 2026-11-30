@@ -103,8 +103,11 @@ def render(summary, clip_count, path, labels, six, decoder, available_fits=None)
         notes = [(.088 if six else .061, 'Positive-overlap matching. All rates use labeled reps (TP + FN).'),
                  (.044 if six else .035, 'Count error sums the absolute count difference within each clip.')]
     else:
-        notes = [(.091, f'Overall pools {clip_count:,} clips and {overall_reps:,} labeled reps across the available folds.'),
-                 (.064, 'Partial rows show completed participant folds. All rates use labeled reps (TP + FN).'),
+        complete = available_fits == EXPECTED_FITS
+        coverage = 'all five participant folds' if complete else 'the available folds'
+        partial = '' if complete else 'Partial rows show completed participant folds. '
+        notes = [(.091, f'Overall pools {clip_count:,} clips and {overall_reps:,} labeled reps across {coverage}.'),
+                 (.064, partial + 'All rates use labeled reps (TP + FN).'),
                  (.037, 'Positive-overlap matching. Count error sums the absolute count difference within each clip.')]
     for y, note in notes:
         figure.text(.043, y, note, fontsize=10.5, color=secondary)
@@ -118,13 +121,18 @@ def main():
     mode.add_argument('--six-exercises', action='store_true', help='Render the original six exercise holdouts.')
     mode.add_argument('--available', action='store_true', help='Render the available cadence results across exercises.')
     parser.add_argument('--unamplified', action='store_true', help='Render the archived unamplified control.')
+    parser.add_argument('--parent', action='store_true', help='Render the matched pre-fine-tuning control.')
     args = parser.parse_args()
     if args.unamplified and not args.available:
         parser.error('--unamplified requires --available')
+    if args.parent and (not args.available or args.unamplified):
+        parser.error('--parent requires the amplified --available cohort')
     six = args.six_exercises
     output = WORK / 'six_exercise_kpis' if six or args.available else OUTPUT
     if args.unamplified:
         output = output / 'unamplified'
+    elif args.parent:
+        output = output / 'before_oversampling'
     source = output if six or args.available else WORK
     filename = 'replayed_clips_available.json' if args.available else 'replayed_clips.json'
     clips = pd.DataFrame(json.loads((source / filename).read_text()))
@@ -168,6 +176,11 @@ def main():
         raise ValueError('Clip amplification settings must agree.')
     if gain.iloc[0]:
         decoder += '  ·  Adaptive gain up to 4×'
+    oversampled = clips.get('short_fast_oversampling', pd.Series(False, index=clips.index))
+    if oversampled.isna().any() or oversampled.nunique() != 1:
+        raise ValueError('Clips mix training recipes.')
+    if oversampled.iloc[0]:
+        decoder = 'Short, fast rep oversampling  ·  ' + decoder
     render(summary, len(clips), output / 'holdout_kpis.png', labels, six, decoder, available_fits)
     export.to_csv(output / 'holdout_kpis.csv', float_format='%.6f')
     print(export.to_string(float_format=lambda value: f'{value:.2f}'))

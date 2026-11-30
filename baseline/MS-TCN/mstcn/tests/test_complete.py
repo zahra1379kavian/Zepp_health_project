@@ -15,9 +15,28 @@ from baseline.mstcn.data import prepare
 from baseline.mstcn.decode import DecoderConfig, RepDecoder, decode_sequence
 from baseline.mstcn.demo import synthetic_source
 from baseline.mstcn.model import DenseMSTCN, ModelConfig, dense_loss
+from baseline.mstcn.runner import decoder_config, digest
 
 
 class CompleteRepTests(unittest.TestCase):
+    def test_oversampled_checkpoint_uses_its_bound_decoder(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "model").mkdir()
+            weights = root / "model/best.pt"
+            weights.write_bytes(b"first checkpoint")
+            trained = {"short_fast_finetuning": {"arm": "oversampled"}}
+            config = {"start_threshold": .85, "fast_rep_cadence_frames": 2, "relax_start_on_cadence": True}
+            decoder = root / "cadence_decoder.json"
+            decoder.write_text(json.dumps(dict(selected_on="validation", tolerance_ms=400, config=config,
+                                               checkpoint_sha256=digest(weights), parent_decoder_sha256="parent")))
+            self.assertEqual(decoder_config(None, weights, checkpoint=trained), decoder_config(decoder, weights))
+            self.assertEqual(decoder_config(None, weights, checkpoint=trained)[0].start_threshold, .85)
+            self.assertEqual(decoder_config(None, weights, checkpoint={})[0], DecoderConfig())
+            weights.write_bytes(b"different checkpoint")
+            with self.assertRaises(ValueError):
+                decoder_config(None, weights, checkpoint=trained)
+
     def test_endpoint_targets_jitter_false_ends_reviews_and_cutoff(self):
         t = np.arange(280) * DT_MS
         valid = np.ones(len(t), bool)

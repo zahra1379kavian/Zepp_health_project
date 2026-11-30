@@ -1,10 +1,10 @@
 # MS-TCN with gravity, similarity, and simulated reps
 
-This variant uses gravity-aligned wrist inputs, causal motion similarity, and synthetic repetitions in training. It uses the MS-TCN complete-rep head with repetition boundaries derived from phase annotations.
+This variant uses gravity-aligned wrist inputs, causal motion similarity, and synthetic repetitions in training. Each exercise-fold checkpoint is then fine-tuned on real reps with short, high-angular-speed cycles oversampled. It uses the MS-TCN complete-rep head with repetition boundaries derived from phase annotations.
 
 At inference, one pass through the frozen network amplifies weak wrist motion for every exercise. The trailing two seconds of gyroscope data set the gain. Angular-speed RMS at or below 0.125 rad/s gives 4× gain, at or above 0.5 rad/s gives 1×, and intermediate values use 0.5 divided by RMS. The gain scales gyroscope readings and acceleration relative to estimated gravity. Waveform and cadence recovery still use the recorded wrist signals. The same rule runs in streaming prediction and clip replay and resets at sensor gaps. Set `amplify_weak_motion` to `false` in the decoder JSON's `config` object to disable gain.
 
-- [worker.py](worker.py) defines the training recipe and the additional exercise holdouts. The shared implementation is in [mstcn](../mstcn/).
+- [worker.py](worker.py) trains the parent exercise holdouts. [train_short_fast.py](train_short_fast.py) builds the fine-tuned checkpoints and their bound decoders under [oversampled_holdouts/](oversampled_holdouts/). The shared implementation is in [mstcn](../mstcn/).
 - [replay.py](replay.py) waits for all 70 exercise-by-participant-fold fits, then scores the held-out clips. [render.py](render.py) writes the full KPI table and figure to `kpis/`.
 - [six_exercise_holdouts/](six_exercise_holdouts/) contains the original six-exercise holdouts, with the fold-1 squat fit in [pilot/](pilot/). The current decoder's positive-overlap KPIs are available as a [CSV](six_exercise_kpis/holdout_kpis.csv) and [figure](six_exercise_kpis/holdout_kpis.png). The overall row pools clips from all available exercise folds.
 - [holdouts/](holdouts/) contains the additional fits and their logs. [assignments.json](assignments.json) indexes both sets of fits.
@@ -14,7 +14,7 @@ At inference, [motion cycle recovery](../mstcn/motion_cycles.py) uses the six si
 
 After each counted rep, the six-exercise decoder checks whether a confirmed neural end belongs to a second, fast rep. The new start must fall within 200 ms of the preceding end, and the new rep must last 400–960 ms. A waveform similarity of 0.80 to the preceding cycle is sufficient. A similarity of 0.70 is sufficient when the wrist gyroscope reverses direction and the candidate duration agrees with **both** preceding rep durations. The two preceding reps must also be separated by at most 200 ms. Both rules require accelerometer and gyroscope amplitudes within 0.5–2 times those of the reference cycle. The check uses the existing neural end confirmation delay and runs for every exercise.
 
-Each fit selects its cadence tolerance (40, 80, or 120 ms) on the paired validation exercise using the existing participant split. Selection minimizes the sum of missed and extra reps, breaking ties by clip count error, rest false positives, and then tighter tolerance. The fit's `cadence_decoder.json` records all three trials and the selected setting. The wrist benchmark adapter loads it when present. For streaming inference, pass that file to `--decoder`. The original `decoder.json` reproduces the reversal-plus-waveform rule. A cadence tolerance of zero uses the strong waveform rule alone.
+Each parent fit selects its cadence tolerance (40, 80, or 120 ms) on the paired validation exercise using the existing participant split. Selection minimizes the sum of missed and extra reps, breaking ties by clip count error, rest false positives, and then tighter tolerance. The fit's `cadence_decoder.json` records all three trials and the selected setting. The fine-tuned checkpoint inherits these settings. The benchmark, streaming prediction and full-session evaluation load its bundled decoder and verify its checkpoint hash. The original parent's `decoder.json` reproduces the reversal-plus-waveform rule. A cadence tolerance of zero uses the strong waveform rule alone.
 
 The learned-start decoder halves the valid-start threshold for a first rep or a proposed
 start at least 400 ms after the last accepted end, if both the end probability and
@@ -37,31 +37,32 @@ snapshot="$model_dir/six_exercise_kpis/unamplified/replayed_clips_available.json
 python "$model_dir/replay.py" --snapshot "$snapshot" --unamplified
 python "$model_dir/render.py" --available --unamplified
 python "$model_dir/replay.py" --snapshot "$snapshot"
-python "$model_dir/render.py" --available
+python "$model_dir/render.py" --available --parent
 ```
 
 The control replay verifies the archived clip scores and emission delays. Both replays check the clip and decoder signatures. The original table and its clip records are archived in [unamplified/](six_exercise_kpis/unamplified/).
 
-The updated 68-fit figure enables a lower start-confidence threshold when the wrist shows three consecutive cycles at a consistent pace. At a confirmed neural end, the decoder tests periods of 0.64–3.2 s within 20% of the proposed rep duration. Each adjacent pair needs mean accelerometer and gyroscope waveform similarity of at least 0.70, comparable motion amplitudes, and centered gyroscope RMS of at least 0.12 rad/s in all three cycles. A match halves the ordinary learned-start threshold. The rule uses sensor history through the proposed end and the existing confirmation delay. Enable it in streaming or full-session evaluation by setting `relax_start_on_cadence` to `true` in the decoder JSON's `config` object.
+### Short, fast rep oversampling
 
-The pull-up training trial used 192 fine-tuning updates for each arm of each fold. Three of eight windows per batch were drawn from either the ordinary positive pool or windows containing a complete rep of at most 1.5 s in the top quarter of training-rep angular speed. Both arms used the same three other positive draws, two rest draws, checkpoint and frozen decoder settings. Pull-ups and squats were excluded from training. The training comparison in the figure footer uses only the five pull-up fits. [Pooled results](six_exercise_kpis/short_fast_trial/summary.csv) · [Results by fold](six_exercise_kpis/short_fast_trial/per_fold.csv)
+Each of the 70 fits uses 192 fine-tuning updates. Three of eight windows per batch contain a complete rep of at most 1.5 s with gyroscope RMS in the top quarter of that fit's eligible training reps. Three windows sample ordinary positives and two sample rest. The original subject partitions exclude evaluation participants from training. Both the held-out exercise and its paired validation exercise are excluded from the training pools. The five verified pull-up checkpoints come from the [matched training trial](six_exercise_kpis/short_fast_trial/summary.csv).
 
-To reproduce the updated figure on the same 979 clips, run from the repository root. The original figure, table and clip records are in [published/](six_exercise_kpis/short_fast_trial/published/).
+To reproduce the 14-exercise figure and table, run from the repository root. The trainer verifies completed checkpoints on rerun and resumes outstanding fits.
 
 ```bash
 model_dir=baseline/MS-TCN/main_model
-snapshot="$model_dir/six_exercise_kpis/short_fast_trial/published/replayed_clips_available.json"
-python "$model_dir/short_fast_trial.py" --device cpu --snapshot "$snapshot" --cadence-starts
-python "$model_dir/replay.py" --snapshot "$snapshot" --cadence-starts
-python "$model_dir/render.py" --available --pull-up-trial
+python "$model_dir/calibrate_cadence.py" --available
+python "$model_dir/train_short_fast.py"
+python "$model_dir/replay.py" --available
+python "$model_dir/render.py" --available
 ```
 
-To update the KPI figure and CSV with finished holdout folds, run calibration, replay, and rendering from the repository root. The CSV records the exact participant folds for each exercise. Repeat the commands as more fits finish.
+For the matched pre-fine-tuning control on the same clips, pass `--available --parent` to both replay and rendering. The [control table](six_exercise_kpis/before_oversampling/holdout_kpis.csv) and its clip records are stored separately.
+
+For streaming inference with one of the fine-tuned checkpoints, pass its weights to the normal predictor. Keep the fit directory structure so it can load the bound settings.
 
 ```bash
-python baseline/MS-TCN/main_model/calibrate_cadence.py --available
-python baseline/MS-TCN/main_model/replay.py --available --cadence-starts
-python baseline/MS-TCN/main_model/render.py --available
+python -m baseline.mstcn predict --input wrist.csv --output predictions \
+  --checkpoint baseline/MS-TCN/main_model/oversampled_holdouts/fold_1/pull-up/model/best.pt
 ```
 
 To regenerate the original six-exercise figure and CSV, run calibration without `--available` and pass `--six-exercises` to replay and rendering.

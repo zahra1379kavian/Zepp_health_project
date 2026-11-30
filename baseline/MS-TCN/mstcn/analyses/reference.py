@@ -39,6 +39,7 @@ class WristModel:
                              decoder_sha256=digest(decoder_path), head=self.head,
                              causal_similarity=self.model.config.causal_similarity,
                              synthetic_reps=ckpt.get("synthetic_reps", False),
+                             short_fast_oversampling=ckpt.get("short_fast_finetuning", {}).get("arm") == "oversampled",
                              features=ckpt["features"], model_features=ckpt.get("model_features", ckpt["features"]),
                              rep_inputs=self.norm.get("rep_inputs", "original"), start_rule=self.config.start_rule,
                              recover_starts_after_gap=(self.head == "complete" and self.config.start_rule == "learned"

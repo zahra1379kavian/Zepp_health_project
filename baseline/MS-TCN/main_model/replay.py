@@ -37,6 +37,10 @@ def fit_ready(folder):
             'model/best.pt', 'decoder.json', 'data/manifest.json', 'held_out_report.json', 'test/report.json'))
 
 
+def fine_tuned_ready(folder):
+    return all((folder / name).is_file() for name in ('model/best.pt', 'cadence_decoder.json', 'data/manifest.json'))
+
+
 def replay_fold(fold, fits, sessions, reference_signatures, fold_subjects, cadence=False, disable_gain=False):
     torch.set_num_threads(2)
     torch.set_num_interop_threads(1)
@@ -72,6 +76,8 @@ def replay_fold(fold, fits, sessions, reference_signatures, fold_subjects, caden
                                subsecond_total=sum(r['end'] - r['start'] < utils.FS for r in gt),
                                subsecond_TP=sum(r['end'] - r['start'] < utils.FS for r, _ in matches))
             rows.append(dict(fold=fold, session=session, device=wrist, activity=exercise,
+                             short_fast_oversampling=model.metadata['short_fast_oversampling'],
+                             checkpoint_sha256=model.metadata['checkpoint_sha256'],
                              amplify_weak_motion=model.amplify,
                              recover_fast_reps=models[exercise].metadata['recover_fast_reps'],
                              clip_sha256=signature, matched_delay_ms=delays, **metrics))
@@ -88,10 +94,22 @@ def main():
                       help='Replay finished, cadence-calibrated fits without waiting for all 70.')
     mode.add_argument('--snapshot', type=Path, help='Replay the exact clips and cadence decoders in a saved clip JSON.')
     parser.add_argument('--unamplified', action='store_true', help='Reproduce an unamplified snapshot as a control.')
+    parser.add_argument('--parent', action='store_true',
+                        help='With --available, score pre-fine-tuning checkpoints as a matched control.')
     args = parser.parse_args()
     if args.unamplified and not args.snapshot:
         parser.error('--unamplified requires the original --snapshot')
+    if args.parent and not args.available:
+        parser.error('--parent requires --available')
     snapshot = read(args.snapshot) if args.snapshot else None
+    oversampled = not (args.six_exercises or args.parent)
+    if snapshot is not None:
+        variants = {r.get('short_fast_oversampling', False) for r in snapshot}
+        if len(variants) != 1 or any(r.get('relax_start_on_cadence') for r in snapshot):
+            parser.error('Snapshot requires a different model or decoder than the supported variants.')
+        oversampled = variants.pop()
+    locate = oversampled_path if oversampled else fit_path
+    ready = fine_tuned_ready if oversampled else fit_ready
     available = args.available or args.snapshot is not None
     manifest = read(PHASE / 'manifest.json')
     fold_subjects = {int(fold): splits for fold, splits in manifest['fold_subjects'].items()}
@@ -101,7 +119,7 @@ def main():
     holdouts = read(WORK / 'assignments.json')
     if args.six_exercises:
         holdouts = [r for r in holdouts if r['lane'] == 'existing']
-    fits = {(r['fold'], r['exercise']): fit_path(r) for r in holdouts}
+    fits = {(r['fold'], r['exercise']): locate(r) for r in holdouts}
     assert len(fits) == (30 if args.six_exercises else 70)
     exercises = {exercise for _, exercise in fits}
     from baseline.rep_benchmark.protocol import ACTIVITIES
@@ -111,15 +129,15 @@ def main():
         fits = {key: fits[key] for key in keys}
         print(f'Replaying {len(fits)} frozen fits and checking {len(snapshot)} clip signatures.', flush=True)
     elif args.available:
-        finished = {key: path for key, path in fits.items() if fit_ready(path)}
+        finished = {key: path for key, path in fits.items() if ready(path)}
         fits = {key: path for key, path in finished.items() if (path / 'cadence_decoder.json').is_file()}
         print(f'{len(fits)}/{len(holdouts)} finished and calibrated fits ({len(finished)} finished).', flush=True)
         if not fits:
-            parser.error('No calibrated fits. Run calibrate_cadence.py --available first.')
+            parser.error('No finished fits for this model. Check calibration and fine-tuning.')
     else:
         last_complete = -1
         while True:
-            complete = sum(fit_ready(folder) for folder in fits.values())
+            complete = sum(ready(folder) for folder in fits.values())
             if complete != last_complete:
                 print(f'{complete}/{len(fits)} runs ready for the clip benchmark.', flush=True)
                 last_complete = complete
@@ -137,7 +155,7 @@ def main():
         futures = [
             pool.submit(replay_fold, fold, {e: path for (i, e), path in fits.items() if i == fold},
                         [item['session'] for item in plan if item['fold'] == fold and item['assignment'] == 'held_out'],
-                        signatures, splits, args.six_exercises or available, args.unamplified)
+                        signatures, splits, oversampled or args.six_exercises or available, args.unamplified)
             for fold, splits in fold_subjects.items()
         ]
         for future in as_completed(futures):
@@ -149,9 +167,12 @@ def main():
     assert len(rows) == len(observed)
     assert observed == expected, (len(observed), len(expected), sorted(expected - observed)[:8])
     assert {(row['fold'], row['activity']) for row in rows} == set(fits)
+    assert all(row['short_fast_oversampling'] == oversampled for row in rows)
     if snapshot is not None:
         fields = ['fold', 'session', 'device', 'activity', 'clip_sha256', 'decoder_sha256', 'total']
-        if args.unamplified:
+        if oversampled:
+            fields.append('checkpoint_sha256')
+        if args.unamplified or oversampled:
             fields += ['TP', 'FN', 'FP', 'FP_rest', 'FP_activity', 'cnt_error', 'matched_delay_ms']
         def signature(row):
             return tuple(row[key] for key in fields)
@@ -165,10 +186,12 @@ def main():
     output = WORK / 'six_exercise_kpis' if args.six_exercises or available else WORK
     if args.unamplified:
         output = output / 'unamplified'
-    output.mkdir(exist_ok=True)
+    elif available and not oversampled:
+        output = output / 'before_oversampling'
+    output.mkdir(parents=True, exist_ok=True)
     path = output / ('replayed_clips_available.json' if available else 'replayed_clips.json')
     if args.snapshot and path.resolve() == args.snapshot.resolve():
-        if not args.unamplified:
+        if not (args.unamplified or oversampled):
             parser.error('The gain replay needs a separate path from the original snapshot.')
         print(f'Reproduced all {len(rows)} original clip scores and matched delays.', flush=True)
         return
