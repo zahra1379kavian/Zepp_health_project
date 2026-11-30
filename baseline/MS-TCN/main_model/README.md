@@ -4,7 +4,7 @@ This variant uses gravity-aligned wrist inputs, causal motion similarity, and sy
 
 - [worker.py](worker.py) defines the training recipe and the additional exercise holdouts. The shared implementation is in [mstcn](../mstcn/).
 - [replay.py](replay.py) waits for all 70 exercise-by-participant-fold fits, then scores the held-out clips. [render.py](render.py) writes the full KPI table and figure to `kpis/`.
-- [six_exercise_holdouts/](six_exercise_holdouts/) contains the original six-exercise holdouts, with the fold-1 squat fit in [pilot/](pilot/). The current decoder's positive-overlap KPIs are available as a [CSV](six_exercise_kpis/holdout_kpis.csv) and [figure](six_exercise_kpis/holdout_kpis.png).
+- [six_exercise_holdouts/](six_exercise_holdouts/) contains the original six-exercise holdouts, with the fold-1 squat fit in [pilot/](pilot/). The current decoder's positive-overlap KPIs are available as a [CSV](six_exercise_kpis/holdout_kpis.csv) and [figure](six_exercise_kpis/holdout_kpis.png). The overall row pools clips from all available exercise folds.
 - [holdouts/](holdouts/) contains the additional fits and their logs. [assignments.json](assignments.json) indexes both sets of fits.
 - [pilot/](pilot/) contains the initial fold-1 training runs. [coordinate_mac.py](coordinate_mac.py) handles jobs assigned to the Mac.
 
@@ -27,10 +27,12 @@ the candidate closest to the label.
 
 Run the scripts from the repository root. To regenerate the assignment index, use `python baseline/MS-TCN/main_model/worker.py manifest`.
 
-To regenerate the six-exercise table from the frozen checkpoints, run the calibration once per set of fits, then replay and render.
+To update the KPI figure and CSV with finished holdout folds, run calibration, replay, and rendering from the repository root. The CSV records the exact participant folds for each exercise. Repeat the commands as more fits finish.
 
 ```bash
-python baseline/MS-TCN/main_model/calibrate_cadence.py
-python baseline/MS-TCN/main_model/replay.py --six-exercises
-python baseline/MS-TCN/main_model/render.py --six-exercises
+python baseline/MS-TCN/main_model/calibrate_cadence.py --available
+python baseline/MS-TCN/main_model/replay.py --available
+python baseline/MS-TCN/main_model/render.py --available
 ```
+
+To regenerate the original six-exercise figure and CSV, run calibration without `--available` and pass `--six-exercises` to replay and rendering.

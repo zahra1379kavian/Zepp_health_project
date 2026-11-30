@@ -22,6 +22,16 @@ def read(path):
     return json.loads(path.read_text())
 
 
+def fit_path(assignment):
+    return Path(assignment['report']).parent / assignment['exercise']
+
+
+def fit_ready(folder):
+    return (folder.parent / 'report.json').is_file() and all(
+        (folder / name).is_file() for name in (
+            'model/best.pt', 'decoder.json', 'data/manifest.json', 'held_out_report.json', 'test/report.json'))
+
+
 def replay_fold(fold, fits, sessions, reference_signatures, fold_subjects, cadence=False):
     torch.set_num_threads(2)
     torch.set_num_interop_threads(1)
@@ -66,7 +76,10 @@ def replay_fold(fold, fits, sessions, reference_signatures, fold_subjects, caden
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--six-exercises', action='store_true', help='Replay the original 30 frozen fits.')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--six-exercises', action='store_true', help='Replay the original 30 frozen fits.')
+    mode.add_argument('--available', action='store_true',
+                      help='Replay finished, cadence-calibrated fits without waiting for all 70.')
     args = parser.parse_args()
     manifest = read(PHASE / 'manifest.json')
     fold_subjects = {int(fold): splits for fold, splits in manifest['fold_subjects'].items()}
@@ -76,25 +89,27 @@ def main():
     holdouts = read(WORK / 'assignments.json')
     if args.six_exercises:
         holdouts = [r for r in holdouts if r['lane'] == 'existing']
-    fits = {(r['fold'], r['exercise']): Path(r['report']).parent / r['exercise'] for r in holdouts}
+    fits = {(r['fold'], r['exercise']): fit_path(r) for r in holdouts}
     assert len(fits) == (30 if args.six_exercises else 70)
     exercises = {exercise for _, exercise in fits}
     from baseline.rep_benchmark.protocol import ACTIVITIES
     assert exercises <= set(ACTIVITIES) and len(fits) == 5 * len(exercises)
-    last_complete = -1
-    while True:
-        complete = sum(
-            (folder.parent / 'report.json').is_file() and
-            all((folder / name).is_file() for name in (
-                'model/best.pt', 'decoder.json', 'data/manifest.json', 'held_out_report.json', 'test/report.json'))
-            for folder in fits.values()
-        )
-        if complete != last_complete:
-            print(f'{complete}/{len(fits)} runs ready for the clip benchmark.', flush=True)
-            last_complete = complete
-        if complete == len(fits):
-            break
-        time.sleep(45)
+    if args.available:
+        finished = {key: path for key, path in fits.items() if fit_ready(path)}
+        fits = {key: path for key, path in finished.items() if (path / 'cadence_decoder.json').is_file()}
+        print(f'{len(fits)}/{len(holdouts)} finished and calibrated fits ({len(finished)} finished).', flush=True)
+        if not fits:
+            parser.error('No calibrated fits. Run calibrate_cadence.py --available first.')
+    else:
+        last_complete = -1
+        while True:
+            complete = sum(fit_ready(folder) for folder in fits.values())
+            if complete != last_complete:
+                print(f'{complete}/{len(fits)} runs ready for the clip benchmark.', flush=True)
+                last_complete = complete
+            if complete == len(fits):
+                break
+            time.sleep(45)
     signatures = {}
     with (PHASE / 'intervals.jsonl').open() as stream:
         for line in stream:
@@ -104,31 +119,32 @@ def main():
     rows = []
     with ProcessPoolExecutor(max_workers=5, mp_context=multiprocessing.get_context('spawn')) as pool:
         futures = [
-            pool.submit(replay_fold, fold, {e: fits[fold, e] for e in exercises},
+            pool.submit(replay_fold, fold, {e: path for (i, e), path in fits.items() if i == fold},
                         [item['session'] for item in plan if item['fold'] == fold and item['assignment'] == 'held_out'],
-                        signatures, splits, args.six_exercises)
+                        signatures, splits, args.six_exercises or args.available)
             for fold, splits in fold_subjects.items()
         ]
         for future in as_completed(futures):
             rows.extend(future.result())
     rows.sort(key=lambda row: (row['fold'], row['session'], row['device'], row['activity']))
     observed = {(r['session'], r['device'], r['activity']) for r in rows}
-    held_out = {item['session'] for item in plan if item['assignment'] == 'held_out'}
+    held_out = {item['session']: item['fold'] for item in plan if item['assignment'] == 'held_out'}
+    expected = {clip for clip in signatures if (held_out.get(clip[0]), clip[2]) in fits}
     assert len(rows) == len(observed)
-    assert observed == {clip for clip in signatures if clip[0] in held_out}, (
-        len(observed), len(signatures), sorted({c for c in signatures if c[0] in held_out} - observed)[:8])
+    assert observed == expected, (len(observed), len(expected), sorted(expected - observed)[:8])
+    assert {(row['fold'], row['activity']) for row in rows} == set(fits)
     for row in rows:
         assert row['total'] == row['TP'] + row['FN']
         assert row['FP'] == row['FP_rest'] + row['FP_activity']
         assert row['cnt_error'] == abs(row['total'] - row['pred'])
         assert len(row['matched_delay_ms']) == row['TP']
-    output = WORK / 'six_exercise_kpis' if args.six_exercises else WORK
+    output = WORK / 'six_exercise_kpis' if args.six_exercises or args.available else WORK
     output.mkdir(exist_ok=True)
-    path = output / 'replayed_clips.json'
+    path = output / ('replayed_clips_available.json' if args.available else 'replayed_clips.json')
     pending = path.with_suffix('.json.pending')
     pending.write_text(json.dumps(rows, default=lambda value: value.item()))
     pending.replace(path)
-    print(f'Verified all {len(rows)} matching clips from {len(held_out)} test sessions.', flush=True)
+    print(f'Verified all {len(rows)} matching clips from {len({r["session"] for r in rows})} test sessions.', flush=True)
 
 
 if __name__ == '__main__':

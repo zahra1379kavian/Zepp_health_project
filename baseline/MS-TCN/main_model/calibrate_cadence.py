@@ -1,5 +1,6 @@
 """Select fast-rep cadence tolerance on each frozen fit's paired validation exercise."""
 
+import argparse
 import json
 import sys
 from collections import Counter
@@ -11,7 +12,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path.cwd()))
 
 import torch
-from replay import RAW, WORK, read
+from replay import RAW, WORK, fit_path, fit_ready, read
 from baseline.mstcn.analyses.reference import WristModel
 from baseline.rep_benchmark.protocol import clips, score
 
@@ -23,10 +24,11 @@ def calibrate(fold, assignments):
     sessions = set()
     for item in assignments:
         target = item['exercise']
-        path = Path(item['report']).parent / target
+        path = fit_path(item)
         original = read(path / 'decoder.json')
         model = WristModel(path, 'cpu', decoder_path=path / 'decoder.json')
         selection = original['selection_exercise']
+        assert selection == item.get('validation_exercise', selection)
         manifest = read(path / 'data/manifest.json')
         split = manifest['split']
         people = {s['session']: s['subject'] for s in manifest['sessions']}
@@ -65,10 +67,27 @@ def calibrate(fold, assignments):
               f'({trials[best]["clips"]} validation clips)', flush=True)
 
 
-if __name__ == '__main__':
-    fits = [r for r in read(WORK / 'assignments.json') if r['lane'] == 'existing']
-    assert len(fits) == 30
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--available', action='store_true',
+                        help='Calibrate finished fits across all exercises that lack a cadence decoder.')
+    args = parser.parse_args()
+    assignments = read(WORK / 'assignments.json')
+    if args.available:
+        finished = [r for r in assignments if fit_ready(fit_path(r))]
+        fits = [r for r in finished if not (fit_path(r) / 'cadence_decoder.json').is_file()]
+        print(f'{len(finished)}/{len(assignments)} fits finished. Calibrating {len(fits)} new fits.', flush=True)
+    else:
+        fits = [r for r in assignments if r['lane'] == 'existing']
+        assert len(fits) == 30
+    if not fits:
+        return
     with ProcessPoolExecutor(max_workers=5, mp_context=get_context('spawn')) as pool:
-        jobs = [pool.submit(calibrate, fold, [r for r in fits if r['fold'] == fold]) for fold in range(1, 6)]
+        jobs = [pool.submit(calibrate, fold, [r for r in fits if r['fold'] == fold])
+                for fold in sorted({r['fold'] for r in fits})]
         for job in jobs:
             job.result()
+
+
+if __name__ == '__main__':
+    main()
