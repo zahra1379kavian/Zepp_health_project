@@ -31,6 +31,7 @@ class DecoderConfig:
     start_rule: str = "learned"
     refine_end: bool = False
     recover_starts_after_gap: bool = True
+    recover_motion_cycles: bool = True
 
     def __post_init__(self):
         if self.start_rule not in ("learned", "previous_end"):
@@ -215,7 +216,8 @@ def group_sets(repetitions, gap_ms=SET_GAP_MS):
     return sets
 
 
-def decode_sequence(t, station_prob, boundary_prob, valid, config=None, lookahead_ms=0, *, offline=False):
+def decode_sequence(t, station_prob, boundary_prob, valid, config=None, lookahead_ms=0, *, offline=False,
+                    wrist_sensors=None):
     decoder, reps, holds = RepDecoder(config), [], []
     if len(boundary_prob) and len(boundary_prob[0]) == 4:
         from .data import runs
@@ -228,6 +230,7 @@ def decode_sequence(t, station_prob, boundary_prob, valid, config=None, lookahea
             for a, b in runs(valid[left:right]):
                 a, b = a + left, b + left
                 decoder.reset()
+                run_start = len(reps)
                 end = boundary_prob[a:b, 0]
                 n = len(end) - c.confirmation_frames
                 if n <= 0:
@@ -248,6 +251,10 @@ def decode_sequence(t, station_prob, boundary_prob, valid, config=None, lookahea
                     reported = int(t[-1]) if offline else clock + c.confirmation_frames * DT_MS + lookahead_ms
                     reps.extend(decoder.close_peak(clock, float(station_prob[a+i, 1]), boundary_prob[a+i], reported,
                                                    i+1, rest_at, end_ms))
+                if wrist_sensors is not None and c.recover_motion_cycles and c.start_rule == "learned":
+                    from .motion_cycles import MotionCycleRecovery
+                    recovery = MotionCycleRecovery(c.station_threshold)
+                    reps[run_start:] = recovery.process(t[a:b], wrist_sensors[a:b], station_prob[a:b], reps[run_start:])
         return {"repetitions": reps, "counts": dict(Counter(r["station"] for r in reps)), "holds": holds,
                 "sets": group_sets(reps, c.set_gap_ms), "decoder": asdict(c)}
     hold_start = None

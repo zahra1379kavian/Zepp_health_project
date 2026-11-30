@@ -9,6 +9,7 @@ import numpy as np
 from baseline.rep_benchmark.protocol import Prediction, utils
 from ..constants import DT_MS
 from ..decode import decode_sequence
+from .. import motion_cycles
 from ..runner import decoder_config, digest, load_checkpoint, probabilities, prediction_mask
 
 
@@ -28,6 +29,7 @@ class WristModel:
         self.norm = ckpt["normalization"]
         self.device = device
         self.lag = self.model.config.lookahead_samples
+        self.motion_cycles = motion_cycles.enabled(ckpt, self.config)
         self.metadata = dict(checkpoint=str(path), checkpoint_sha256=digest(path),
                              acausal=self.model.config.acausal, future_context_ms=self.model.future_samples * DT_MS,
                              decoder_sha256=digest(fold / "decoder.json"), head=self.head,
@@ -40,6 +42,8 @@ class WristModel:
                              refine_end=self.config.refine_end,
                              model_lookahead_ms=None if self.model.config.acausal else self.lag * DT_MS,
                              decoder_confirmation_ms=self.config.confirmation_frames * DT_MS,
+                             motion_cycle_confirmation_ms=(motion_cycles.CONFIRM_FRAMES * DT_MS
+                                                           if self.motion_cycles else None),
                              simulated_input_buffer_ms=0)
 
     def predict(self, t, sensors):
@@ -55,7 +59,8 @@ class WristModel:
             traces[a:b][available] = q[available]
             local_ms = np.arange(b - a) * DT_MS
             reps = decode_sequence(local_ms, station, q, available, self.config,
-                                   lookahead_ms=self.lag * DT_MS)["repetitions"]
+                                   lookahead_ms=self.lag * DT_MS,
+                                   wrist_sensors=sensors[a:b] if self.motion_cycles else None)["repetitions"]
             for r in reps:
                 event = {key: int(a + round(r[field] / DT_MS))
                          for key, field in (("start", "start_ms"), ("end", "end_ms"), ("reported_at", "reported_at_ms"))}

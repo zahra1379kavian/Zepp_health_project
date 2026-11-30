@@ -26,6 +26,7 @@ from .metrics import (aggregate_repetitions, classification_metrics, confusion_m
 from .model import DenseMSTCN, ModelConfig, configuration, dense_loss
 from .augmentation import augment
 from .orientation import gravity_features, model_feature_names, rep_values, rotate_window
+from . import motion_cycles
 
 
 def digest(path):
@@ -516,6 +517,7 @@ def evaluate_streams(args, out=None):
             raise ValueError("--start-rule requires a complete-rep checkpoint")
         config = replace(config, start_rule=args.start_rule)
     tolerances = reporting_tolerances(getattr(args, "report_tolerances_ms", None), tolerance)
+    recover_cycles = motion_cycles.enabled(ckpt, config)
     manifest = json.loads((root / "manifest.json").read_text())
     metadata = {s["session"]: s for s in manifest["sessions"]}
     if out is not None:
@@ -528,7 +530,7 @@ def evaluate_streams(args, out=None):
             q[:] = 0
         infer_valid = prediction_mask(arrays["valid"], lag)
         decoded = decode_sequence(arrays["t"], p, q, infer_valid, config, lookahead_ms=lag * DT_MS,
-                                  offline=acausal)
+                                  offline=acausal, wrist_sensors=arrays["x"] if recover_cycles else None)
         info = metadata[name]
         record = {"session": name, "source_session": info.get("source_session", name),
                   "subject": info["subject"], "side": info.get("side", info["label_column"]),
@@ -586,6 +588,7 @@ def evaluate_streams(args, out=None):
               "synthetic_reps": ckpt.get("synthetic_reps", False),
               "start_rule": config.start_rule if complete else None,
               "end_refinement": config.refine_end,
+              "motion_cycle_confirmation_ms": motion_cycles.CONFIRM_FRAMES * DT_MS if recover_cycles else None,
               "decoder_confirmation_delay_ms": config.confirmation_frames * DT_MS,
               "model_lookahead_ms": None if acausal else lag * DT_MS,
               "per_subject_session": sessions,
@@ -759,6 +762,7 @@ def predict(args):
     all_q = np.zeros((len(t), model.config.replay_columns), np.float32)
     output_valid = np.zeros(len(t), bool)
     lag = model.config.lookahead_samples
+    recover_cycles = motion_cycles.enabled(ckpt, config)
     # Break at actual missing clocks; no interpolation and no phantom cycles.
     edges = np.r_[0, np.flatnonzero(np.diff(t) != DT_MS) + 1, len(t)]
     with (out / "events.jsonl").open("w") as event_file:
@@ -766,6 +770,7 @@ def predict(args):
             state = None
             gravity = None
             decoder.reset()
+            recovery = motion_cycles.MotionCycleRecovery(config.station_threshold) if recover_cycles else None
             for left in range(a, b, args.chunk):
                 right = min(b, left + args.chunk)
                 if str(args.device).startswith("cuda"):
@@ -789,13 +794,18 @@ def predict(args):
                 batch_events = []
                 for i in range(first-left, right-left):
                     batch_events.extend(decoder.step(t[left+i-lag], None if p is None else p[i], q[i],
-                                                     reported_at_ms=int(t[right-1])))
+                                                     reported_at_ms=int(t[left+i])))
+                if recovery is not None:
+                    batch_events = recovery.process(t[left:right], x[left:right], p, batch_events)
                 elapsed_ms = (time.perf_counter() - started) * 1000
                 latencies.append(elapsed_ms)
                 for event in batch_events:
+                    event["reported_at_ms"] = int(t[right-1])
                     event["compute_ms"] = elapsed_ms
                     peak_ms = event.get("end_peak_ms", event["end_ms"])
-                    event["decoder_delay_ms"] = config.confirmation_frames * DT_MS + peak_ms - event["end_ms"]
+                    frames = (motion_cycles.CONFIRM_FRAMES if event.get("source") == "motion_cycle"
+                              else config.confirmation_frames)
+                    event["decoder_delay_ms"] = frames * DT_MS + peak_ms - event["end_ms"]
                     event["model_lookahead_ms"] = lag * DT_MS
                     event["buffer_delay_ms"] = (event["reported_at_ms"] - event["end_ms"]
                                                  - event["decoder_delay_ms"] - lag * DT_MS)
@@ -833,6 +843,7 @@ def predict(args):
                "compute_ms_max": max(latencies), "maximum_buffer_delay_ms": (args.chunk - 1) * DT_MS,
                "end_refinement": config.refine_end, "causal_similarity": model.config.causal_similarity,
                "decoder_confirmation_delay_ms": config.confirmation_frames * DT_MS,
+               "motion_cycle_confirmation_ms": motion_cycles.CONFIRM_FRAMES * DT_MS if recover_cycles else None,
                "model_lookahead_ms": lag * DT_MS, "features": ckpt["features"],
                "latency_note": "Compute+buffer delay is relative to predicted boundaries. Real <1 s performance requires validated end-time references and sensor/transport measurements. CSV replay is not a live hardware driver."}
     write_json(out / "predictions.json", summary)

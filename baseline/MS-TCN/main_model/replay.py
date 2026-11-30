@@ -1,4 +1,5 @@
 import time
+import argparse
 import json
 import multiprocessing
 import sys
@@ -33,6 +34,7 @@ def replay_fold(fold, fits, sessions, reference_signatures, fold_subjects):
             assert {people[stream] for stream in assignments} == set(fold_subjects[part]), (fold, part, path)
         eligible_streams[exercise] = {streams[stream] for stream in data['split']['test']}
         model = WristModel(path, 'cpu')
+        assert model.motion_cycles, path
         assert (model.head, model.metadata['rep_inputs'], model.metadata['causal_similarity'],
                 model.metadata['synthetic_reps'], model.metadata['start_rule']) == (
                     'complete', 'gravity', True, True, 'learned'), model.metadata
@@ -52,17 +54,22 @@ def replay_fold(fold, fits, sessions, reference_signatures, fold_subjects):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--six-exercises', action='store_true', help='Replay the original 30 frozen fits.')
+    args = parser.parse_args()
     manifest = read(PHASE / 'manifest.json')
     fold_subjects = {int(fold): splits for fold, splits in manifest['fold_subjects'].items()}
     plan, missing = session_plan(RAW, fold_subjects)
     assert sorted(missing) == sorted(manifest['missing_sessions'])
     assert len(plan) == len(manifest['sessions']) == 51
     holdouts = read(WORK / 'assignments.json')
+    if args.six_exercises:
+        holdouts = [r for r in holdouts if r['lane'] == 'existing']
     fits = {(r['fold'], r['exercise']): Path(r['report']).parent / r['exercise'] for r in holdouts}
-    assert len(fits) == 70
+    assert len(fits) == (30 if args.six_exercises else 70)
     exercises = {exercise for _, exercise in fits}
     from baseline.rep_benchmark.protocol import ACTIVITIES
-    assert exercises == set(ACTIVITIES)
+    assert exercises <= set(ACTIVITIES) and len(fits) == 5 * len(exercises)
     last_complete = -1
     while True:
         complete = sum(
@@ -72,7 +79,7 @@ def main():
             for folder in fits.values()
         )
         if complete != last_complete:
-            print(f'{complete}/70 runs ready for the clip benchmark.', flush=True)
+            print(f'{complete}/{len(fits)} runs ready for the clip benchmark.', flush=True)
             last_complete = complete
         if complete == len(fits):
             break
@@ -104,7 +111,12 @@ def main():
         assert row['FP'] == row['FP_rest'] + row['FP_activity']
         assert row['cnt_error'] == abs(row['total'] - row['pred'])
         assert len(row['matched_delay_ms']) == row['TP']
-    (WORK / 'replayed_clips.json').write_text(json.dumps(rows, default=lambda value: value.item()))
+    output = WORK / 'six_exercise_kpis' if args.six_exercises else WORK
+    output.mkdir(exist_ok=True)
+    path = output / 'replayed_clips.json'
+    pending = path.with_suffix('.json.pending')
+    pending.write_text(json.dumps(rows, default=lambda value: value.item()))
+    pending.replace(path)
     print(f'Verified all {len(rows)} matching clips from {len(held_out)} test sessions.', flush=True)
 
 
