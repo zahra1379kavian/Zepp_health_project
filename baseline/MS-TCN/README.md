@@ -1,5 +1,7 @@
 # MS-TCN for strength training
 
+The [gravity, similarity, and simulated-rep model](main_model/README.md) has its training and replay scripts, holdout fits, and KPI tables in `main_model/`.
+
 ## Compare with the Feishu wrist release
 
 Open the [all-model comparison PDF](experiment_runs/feishu_wrist_rep_comparison/all_models_summary/wrist_model_comparison.pdf) for the overview. For the phase model, open the [overall chart](experiment_runs/feishu_wrist_rep_comparison/phase_sequence_model/all_five_folds/test_metrics.png), the [per-exercise table](experiment_runs/feishu_wrist_rep_comparison/phase_sequence_model/all_five_folds/table_results.png), or the [prediction examples](experiment_runs/feishu_wrist_rep_comparison/phase_sequence_model/all_five_folds/prediction_examples).
