@@ -29,7 +29,9 @@ def main(argv=None):
 
     export = sub.add_parser("prepare-newstrength", help="Prepare NewStrength wrist CSVs with validated endpoint references")
     export.add_argument("--source", type=Path, default=Path("NewStrength_20261127"))
-    export.add_argument("--references", type=Path, required=True)
+    export_refs = export.add_mutually_exclusive_group(required=True)
+    export_refs.add_argument("--references", type=Path)
+    export_refs.add_argument("--annotations", type=Path, help="Directory with a label.csv per collection session")
     export.add_argument("--output", type=Path, required=True)
     export.add_argument("--seed", type=int, default=42)
 
@@ -212,7 +214,7 @@ def main(argv=None):
               f"excluded {len(result['excluded'])} source sessions: {args.output}")
     elif args.command == "prepare-newstrength":
         from .newstrength import prepare_newstrength
-        result = prepare_newstrength(args.source, args.output, args.references, args.seed)
+        result = prepare_newstrength(args.source, args.output, args.references, args.seed, annotations=args.annotations)
         repetitions = sum(stream["reference_repetitions"] for stream in result["sessions"])
         print(f"Saved {len(result['sessions'])} wrist streams, {result['subjects']} participants, "
               f"and {repetitions} validated repetitions: {args.output}")

@@ -168,7 +168,7 @@ def reference_targets(t, valid, entry, location, endpoints_only=False):
     return boundary, covered & valid, repetitions, removed
 
 
-def phase_label_targets(t, raw, valid):
+def phase_label_targets(t, raw, valid, *, station_for_label=station):
     """Convert wrist labels with the user-validated phase1 -> phase2 order."""
     boundary = np.zeros((len(t), 2), np.float32)
     coverage = np.array(valid, dtype=bool, copy=True)
@@ -203,7 +203,7 @@ def phase_label_targets(t, raw, valid):
 
     for a, b in zip(starts, ends):
         label = str(raw[a])
-        name = station(label)
+        name = station_for_label(label)
         if name != bout_station:
             finish()
             blocks, bout_station = [], name

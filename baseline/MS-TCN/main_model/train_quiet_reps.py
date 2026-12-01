@@ -12,7 +12,7 @@ from scipy.signal import lfilter
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from baseline.mstcn.complete import complete_targets
 from baseline.mstcn.constants import CLASSES, DT_MS
-from baseline.mstcn.data import phase_label_targets, runs, write_json
+from baseline.mstcn.data import load_arrays, phase_label_targets, runs, write_json
 from baseline.mstcn.decode import decode_sequence
 from baseline.mstcn.model import dense_loss
 from baseline.mstcn.orientation import RETENTION, gravity_features
@@ -70,15 +70,20 @@ def arrays(folder, name, reviews, excluded):
 
 
 class Pool:
-    def __init__(self, folder, manifest):
+    def __init__(self, folder, manifest, *, prepared=False):
         self.data = []
         self.positives, self.rest, self.reviewed = [], [], []
         self.review_count = 0
-        reviews = read(REVIEWS)['intervals']
-        excluded = [manifest['analysis'][key] for key in ('held_out_exercise', 'selection_exercise')]
+        reviews = [] if prepared else read(REVIEWS)['intervals']
+        excluded = [] if prepared else [manifest['analysis'][key] for key in ('held_out_exercise', 'selection_exercise')]
         for i, name in enumerate(manifest['split']['train']):
             selected = [r for r in reviews if r['session']==name]
-            z = arrays(folder,name,selected,excluded)
+            if prepared:
+                local = folder / 'data' / name
+                z = load_arrays(local, include_phase=False)
+                z.update(complete_targets(z, read(local / 'references.json')))
+            else:
+                z = arrays(folder,name,selected,excluded)
             self.data.append(z)
             for a,b in runs(z['valid']):
                 for left in range(a,b-LENGTH+1,128):
@@ -118,7 +123,7 @@ def features(x, base):
 
 
 @torch.no_grad()
-def mine(pool, base, rng):
+def mine(pool, base, rng, *, require_hits=True):
     # Use actual amplified-decoder events wholly inside the certified, scored rest region.
     chosen = rng.choice(len(pool.rest),size=min(1024,len(pool.rest)),replace=False)
     hits = []
@@ -133,7 +138,8 @@ def mine(pool, base, rng):
                                         base.config,wrist_sensors=pool.raw(k))['repetitions']
             if any(e['start_ms']>=WARMUP*DT_MS for e in predictions):
                 hits.append(k)
-    assert hits
+    if require_hits:
+        assert hits
     return hits, len(chosen)
 
 

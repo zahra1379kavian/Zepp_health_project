@@ -51,18 +51,21 @@ def short_fast_windows(pool):
     return selected, cutoff, sum(len(ends) for ends, starts in eligible)
 
 
-def train(fold, parent, device, *, arms=ARMS, output=None):
+def train(fold, parent, device, *, arms=ARMS, output=None, prepared=False):
     manifest = read(parent / 'data/manifest.json')
-    analysis = manifest['analysis']
-    assert analysis['subject_fold'] == fold and analysis['held_out_exercise'] != analysis['selection_exercise']
+    if prepared:
+        assert manifest['cross_validation']['fold'] == fold
+    else:
+        analysis = manifest['analysis']
+        assert analysis['subject_fold'] == fold and analysis['held_out_exercise'] != analysis['selection_exercise']
     people = {r['session']:r['subject'] for r in manifest['sessions']}
     train_ids, val_ids, test_ids = [{people[s] for s in manifest['split'][part]}
                                     for part in ('train','validation','test')]
     assert train_ids.isdisjoint(val_ids | test_ids) and val_ids.isdisjoint(test_ids)
     base = WristModel(parent, device)
-    pool = Pool(parent, manifest)
+    pool = Pool(parent, manifest, prepared=prepared)
     focused, cutoff, eligible_reps = short_fast_windows(pool)
-    negatives, screened = mine(pool, base, np.random.default_rng(SEED + fold))
+    negatives, screened = mine(pool, base, np.random.default_rng(SEED + fold), require_hits=not prepared)
     counts = np.array(manifest['train_class_counts'])
     weights = 1 / np.sqrt([counts[0], counts[1:].sum()])
     class_weights = torch.tensor(weights/weights.mean(), device=device, dtype=torch.float32)
@@ -89,7 +92,7 @@ def train(fold, parent, device, *, arms=ARMS, output=None):
         for step in range(STEPS):
             # Identical random draws in both arms, including the ordinary positives and negatives.
             draws = rng.random(8)
-            hard = pool.reviewed if pool.reviewed and step % 16 == 0 else negatives
+            hard = pool.reviewed if pool.reviewed and step % 16 == 0 else (negatives or pool.rest)
             pools = [pool.positives]*3 + [extra_pool]*3 + [pool.rest, hard]
             keys = [options[int(draw*len(options))] for draw, options in zip(draws, pools)]
             x = torch.from_numpy(np.stack([features(pool.raw(key),base) for key in keys])).to(device)
