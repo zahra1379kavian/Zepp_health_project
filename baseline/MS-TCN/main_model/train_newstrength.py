@@ -2,6 +2,7 @@
 
 import argparse
 from concurrent.futures import ProcessPoolExecutor
+from contextlib import redirect_stderr, redirect_stdout
 import json
 from multiprocessing import get_context
 import os
@@ -53,12 +54,10 @@ def run_stage(stage, root, output, manifest, fold, split, parent_pid):
     folder = output / f"fold_{fold}"
     folder.mkdir(parents=True, exist_ok=True)
     with (folder / f"{stage}.log").open("a", buffering=1) as log:
-        import contextlib
-
-        with contextlib.redirect_stdout(log), contextlib.redirect_stderr(log):
-            if stage == "parent":
+        with redirect_stdout(log), redirect_stderr(log):
+            if stage in ("parent", "all"):
                 fit_parent(root, output, manifest, fold, split)
-            else:
+            if stage in ("final", "all"):
                 import torch
                 from evaluate_newstrength import finish_fold
 
@@ -82,7 +81,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--stage", choices=("parent", "final"), default="parent")
+    parser.add_argument("--stage", choices=("all", "parent", "final"), default="all")
     parser.add_argument("--parent-pid", type=int, help="Wait for an active run of the parent stage")
     parser.add_argument("--jobs", type=int, default=2)
     parser.add_argument("--folds", type=int, nargs="+", choices=range(1, 6), default=range(1, 6))
@@ -99,7 +98,8 @@ def main():
                    for fold in args.folds]
         for future in futures:
             future.result()
-    if args.stage == "final" and all((output / f"fold_{fold}" / "held_out_clips.json").is_file() for fold in range(1, 6)):
+    if args.stage in ("all", "final") and all((output / f"fold_{fold}" / "held_out_clips.json").is_file()
+                                               for fold in range(1, 6)):
         from evaluate_newstrength import summarize
 
         summarize(output)

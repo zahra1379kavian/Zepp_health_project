@@ -66,3 +66,25 @@ python -m baseline.mstcn predict --input wrist.csv --output predictions \
 ```
 
 To regenerate the original six-exercise figure and CSV, run calibration without `--available` and pass `--six-exercises` to replay and rendering.
+
+### Independent NewStrength training
+
+Use the server's CUDA-enabled Python from the repository root. The import joins
+each wrist's phases to its own 25 Hz sensor timestamps. A bout contributes
+repetition targets only if that wrist has a complete phase 1 → phase 2 cycle.
+
+```bash
+data=baseline/MS-TCN/prepared_datasets/NewStrength_20261127
+run=baseline/MS-TCN/experiment_runs/NewStrength_20261127/main_model
+python -m baseline.mstcn prepare-newstrength \
+  --annotations NewStrength_20261127/new_strength_raw --output "$data"
+python baseline/MS-TCN/main_model/train_newstrength.py --data "$data" --output "$run" --jobs 2
+```
+
+Each of the five participant folds starts from random weights. The latest
+model stages use that fold's training wrists for normalization, synthetic
+augmentation, and 192 short, fast rep oversampling updates. The validation
+wrists select the thresholds and cadence tolerance. The held-out bout scores
+include up to five seconds of adjacent annotated rest on either side.
+`holdout_kpis.csv` pools positive-overlap counts across test folds. Each fold's
+`oversampled/` directory contains its final checkpoint and matching decoder.
